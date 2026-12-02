@@ -108,6 +108,19 @@ const ABILITY_LABELS_FR: Record<string, string> = {
   DAY_VOTE_EXECUTION: 'Exécution par le Vote du Village',
 };
 
+function parseAbilities(rawAbilities: unknown): RoleAbility[] {
+  if (Array.isArray(rawAbilities)) return rawAbilities as RoleAbility[];
+  if (typeof rawAbilities === 'string') {
+    try {
+      const parsed = JSON.parse(rawAbilities);
+      return Array.isArray(parsed) ? (parsed as RoleAbility[]) : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
 function LiveRegieContent() {
   const params = useParams<{ gameId: string }>();
   const gameId = params?.gameId;
@@ -221,11 +234,15 @@ function LiveRegieContent() {
     }
 
     if (rolesRows) {
-      setRoles(rolesRows as RoleCatalogItem[]);
+      const normalizedRoles = (rolesRows as RoleCatalogItem[]).map((r) => ({
+        ...r,
+        abilities: parseAbilities(r.abilities),
+      }));
+      setRoles(normalizedRoles);
       setNewPlayerRoleId((prev) => {
         if (prev) return prev;
-        const villager = rolesRows.find((r) => r.name.toLowerCase().includes('simple villageois'));
-        return villager?.id ?? rolesRows[0]?.id ?? '';
+        const villager = normalizedRoles.find((r) => r.name.toLowerCase().includes('simple villageois'));
+        return villager?.id ?? normalizedRoles[0]?.id ?? '';
       });
     }
     if (playersRows) setPlayers(playersRows as PlayerRecord[]);
@@ -543,13 +560,22 @@ function LiveRegieContent() {
     await loadGameState();
   }
 
+  /* ===================================================================
+     ACTIONS NOCTURNES (RÉVEIL DES RÔLES & ENREGISTREMENT)
+     =================================================================== */
   function handleAcquireRoleLock(role: RoleCatalogItem) {
+    const normalizedAbilities = parseAbilities(role.abilities);
+    const normalizedRole: RoleCatalogItem = {
+      ...role,
+      abilities: normalizedAbilities,
+    };
+
     setRoleLocks((prev) => [
       ...prev.filter((l) => l.role_id !== role.id),
       { role_id: role.id, locked_by_name: gmDisplayName },
     ]);
-    setActiveRoleForAction(role);
-    setSelectedAbilityType(role.abilities[0]?.type ?? 'CUSTOM_NARRATIVE');
+    setActiveRoleForAction(normalizedRole);
+    setSelectedAbilityType(normalizedAbilities[0]?.type ?? 'CUSTOM_NARRATIVE');
     setSelectedTargetIds([]);
   }
 
@@ -567,7 +593,7 @@ function LiveRegieContent() {
       const { error } = await supabase.from('game_events_log').insert({
         game_id: game.id,
         turn_number: game.turn_number,
-        event_type: selectedAbilityType,
+        event_type: selectedAbilityType || 'CUSTOM_NARRATIVE',
         target_player_ids: selectedTargetIds,
         is_cancelled: false,
       });
@@ -576,8 +602,12 @@ function LiveRegieContent() {
 
       handleReleaseRoleLock(activeRoleForAction.id);
       await loadGameState();
-    } catch (err) {
-      alert(err instanceof Error ? err.message : 'Erreur lors de l’enregistrement de l’action.');
+    } catch (err: unknown) {
+      const msg =
+        typeof err === 'object' && err !== null && 'message' in err
+          ? String((err as { message: unknown }).message)
+          : 'Erreur lors de l’enregistrement de l’action.';
+      alert(`Échec action nocturne : ${msg}`);
     } finally {
       setSubmittingAction(false);
     }
@@ -1397,9 +1427,9 @@ function LiveRegieContent() {
 
                     {activeRoleForAction &&
                       (() => {
+                        const normalizedAbilities = parseAbilities(activeRoleForAction.abilities);
                         const currentAbility =
-                          activeRoleForAction.abilities.find((a) => a.type === selectedAbilityType) ??
-                          activeRoleForAction.abilities[0];
+                          normalizedAbilities.find((a) => a.type === selectedAbilityType) ?? normalizedAbilities[0];
                         const maxTargets = currentAbility?.target_count ?? 1;
                         const actor = players.find((p) => p.is_alive && p.role_id === activeRoleForAction.id);
 
@@ -1453,7 +1483,7 @@ function LiveRegieContent() {
                               <strong>Guide MJ :</strong> {activeRoleForAction.mj_guide}
                             </p>
 
-                            {activeRoleForAction.abilities.length > 0 && (
+                            {normalizedAbilities.length > 0 && (
                               <div>
                                 <label className="block text-xs uppercase text-[#A1A1AA] mb-1.5">
                                   Action à effectuer
@@ -1466,7 +1496,7 @@ function LiveRegieContent() {
                                   }}
                                   className="w-full h-12 px-3 rounded-xl bg-[#09090B] border border-[#27272A] text-sm font-medium"
                                 >
-                                  {activeRoleForAction.abilities.map((ab, idx) => (
+                                  {normalizedAbilities.map((ab, idx) => (
                                     <option key={idx} value={ab.type}>
                                       {ABILITY_LABELS_FR[ab.type] ?? ab.type} (Max : {ab.target_count} cible
                                       {ab.target_count > 1 ? 's' : ''})
