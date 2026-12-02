@@ -127,6 +127,46 @@ export default function SuperAdminPage() {
   }, [supabase]);
 
   useEffect(() => {
+    const channel = supabase
+      .channel('admin_support_realtime')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'support_tickets' },
+        () => {
+          loadAdminData();
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: 'INSERT', schema: 'public', table: 'support_messages' },
+        (payload) => {
+          const newMsg = payload.new as {
+            id: string;
+            ticket_id: string;
+            sender_name: string;
+            is_admin_reply: boolean;
+            content: string;
+            created_at: string;
+          };
+
+          // Mettre à jour le fil ouvert si le message concerne le ticket sélectionné
+          if (selectedTicketId && newMsg.ticket_id === selectedTicketId) {
+            setTicketMessages((prev) =>
+              prev.some((m) => m.id === newMsg.id) ? prev : [...prev, newMsg]
+            );
+          }
+          // Rafraîchir la liste des tickets (badge ouvert / ordre)
+          loadAdminData();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [supabase, selectedTicketId, loadAdminData]);
+
+  useEffect(() => {
     async function checkAdminAccess() {
       const {
         data: { user },
