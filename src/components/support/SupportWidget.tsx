@@ -40,34 +40,37 @@ export function SupportWidget() {
   const [description, setDescription] = useState('');
   const [sending, setSending] = useState(false);
 
-  const loadUserTickets = useCallback(async () => {
-    const {
-      data: { user },
-    } = await supabase.auth.getUser();
+  const loadUserTickets = useCallback(
+    async (autoSwitchToList = false) => {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
 
-    const localIds: string[] = JSON.parse(localStorage.getItem('lupus_my_ticket_ids') || '[]');
+      const localIds: string[] = JSON.parse(localStorage.getItem('lupus_my_ticket_ids') || '[]');
 
-    let query = supabase.from('support_tickets').select('*').order('created_at', { ascending: false });
+      let query = supabase.from('support_tickets').select('*').order('created_at', { ascending: false });
 
-    if (user && localIds.length > 0) {
-      query = query.or(`reporter_id.eq.${user.id},id.in.(${localIds.join(',')})`);
-    } else if (user) {
-      query = query.eq('reporter_id', user.id);
-    } else if (localIds.length > 0) {
-      query = query.in('id', localIds);
-    } else {
-      setMyTickets([]);
-      return;
-    }
-
-    const { data } = await query;
-    if (data) {
-      setMyTickets(data as TicketItem[]);
-      if (data.length > 0 && view === 'new' && !subject) {
-        setView('list');
+      if (user && localIds.length > 0) {
+        query = query.or(`reporter_id.eq.${user.id},id.in.(${localIds.join(',')})`);
+      } else if (user) {
+        query = query.eq('reporter_id', user.id);
+      } else if (localIds.length > 0) {
+        query = query.in('id', localIds);
+      } else {
+        setMyTickets([]);
+        return;
       }
-    }
-  }, [supabase, view, subject]);
+
+      const { data } = await query;
+      if (data) {
+        setMyTickets(data as TicketItem[]);
+        if (autoSwitchToList && data.length > 0) {
+          setView('list');
+        }
+      }
+    },
+    [supabase]
+  );
 
   const loadMessages = useCallback(
     async (ticketId: string) => {
@@ -84,7 +87,7 @@ export function SupportWidget() {
 
   useEffect(() => {
     if (open) {
-      loadUserTickets();
+      loadUserTickets(true);
     }
   }, [open, loadUserTickets]);
 
@@ -130,12 +133,8 @@ export function SupportWidget() {
           subject: subject.trim(),
           description: description.trim(),
           diagnostic_context: {
-            route: typeof window !== 'undefined' ? window.location.pathname : 'inconnue',
+            url: typeof window !== 'undefined' ? window.location.pathname : '',
             online: typeof navigator !== 'undefined' ? navigator.onLine : true,
-            viewport: typeof window !== 'undefined' ? `${window.innerWidth}x${window.innerHeight}` : 'inconnu',
-            language: typeof navigator !== 'undefined' ? navigator.language : 'fr',
-            userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : 'inconnu',
-            timestamp: new Date().toISOString(),
           },
         })
         .select('*')
@@ -159,7 +158,7 @@ export function SupportWidget() {
       setDescription('');
       setActiveTicket(created as TicketItem);
       setView('chat');
-      await loadUserTickets();
+      await loadUserTickets(false);
     } catch (err: unknown) {
       const msg =
         typeof err === 'object' && err !== null && 'message' in err
