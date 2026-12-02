@@ -24,7 +24,7 @@ export interface RoleAbility {
 }
 
 export interface PassiveTrigger {
-  event: 'ON_DEATH_BY_VOTE' | 'ON_DEATH_BY_WOLVES' | 'ON_ANY_DEATH';
+  event: string;
   action: string;
   params?: Record<string, unknown>;
 }

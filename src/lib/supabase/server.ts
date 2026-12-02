@@ -19,7 +19,7 @@ export async function createServerSupabase() {
               cookieStore.set(name, value, options)
             );
           } catch {
-            // Ignoré lors des appels depuis un Server Component pur
+            // Ignoré dans les Server Components en lecture seule
           }
         },
       },
@@ -27,7 +27,6 @@ export async function createServerSupabase() {
   );
 }
 
-// Client privilégié (bypass RLS) pour les routes API Admin et la résolution de tour
 export function createAdminSupabase() {
   return createSupabaseAdmin(
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
