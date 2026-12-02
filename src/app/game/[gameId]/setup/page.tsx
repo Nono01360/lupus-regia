@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState, Suspense } from 'react';
+import { CompositionBuilderModal } from '@/components/game/CompositionBuilderModal';
 import { useRouter, useParams } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { compressImageToWebP } from '@/lib/utils/image-compressor';
@@ -23,6 +24,7 @@ function GameSetupContent() {
   const gameId = params.gameId;
   const router = useRouter();
   const supabase = createClient();
+  const [isCompoModalOpen, setIsCompoModalOpen] = useState(false);
 
   const [game, setGame] = useState<GameRecord | null>(null);
   const [players, setPlayers] = useState<PlayerRecord[]>([]);
@@ -298,12 +300,12 @@ function GameSetupContent() {
             </button>
 
             <button
-              type="button"
-              onClick={handleAutoDistributeRoles}
-              className="btn-tactical px-4 rounded-xl bg-[#18181B] border border-[#27272A] hover:bg-zinc-800 text-xs font-medium flex items-center gap-2 cursor-pointer"
+            type="button"
+            onClick={() => setIsCompoModalOpen(true)}
+            className="btn-tactical px-4 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-semibold text-xs flex items-center gap-2 cursor-pointer"
             >
-              <Shuffle className="w-4 h-4 text-amber-400" />
-              Tirage Auto
+                <Shuffle className="w-4 h-4" />
+                Composition & Tirage Auto
             </button>
 
             <button
@@ -493,6 +495,23 @@ function GameSetupContent() {
             </div>
           ))}
         </section>
+
+        <CompositionBuilderModal
+        isOpen={isCompoModalOpen}
+        onClose={() => setIsCompoModalOpen(false)}
+        gameId={gameId}
+        players={players}
+        roles={roles}
+        onDistributionSuccess={async () => {
+            const { data } = await supabase
+            .from('players')
+            .select('*')
+            .eq('game_id', gameId)
+            .order('created_at', { ascending: true });
+            if (data) setPlayers(data as PlayerRecord[]);
+        }}
+        />
+
       </div>
     </div>
   );
