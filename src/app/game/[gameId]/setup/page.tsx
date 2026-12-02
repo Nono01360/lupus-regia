@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useState, use } from 'react';
-import { useRouter } from 'next/navigation';
+import { useEffect, useState, Suspense } from 'react';
+import { useRouter, useParams } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { compressImageToWebP } from '@/lib/utils/image-compressor';
 import type { GameRecord, PlayerRecord, RoleCatalogItem } from '@/types/database';
@@ -18,8 +18,9 @@ import {
   BadgeCheck,
 } from 'lucide-react';
 
-export default function GameSetupPage({ params }: { params: Promise<{ gameId: string }> }) {
-  const { gameId } = use(params);
+function GameSetupContent() {
+  const params = useParams<{ gameId: string }>();
+  const gameId = params.gameId;
   const router = useRouter();
   const supabase = createClient();
 
@@ -494,5 +495,19 @@ export default function GameSetupPage({ params }: { params: Promise<{ gameId: st
         </section>
       </div>
     </div>
+  );
+}
+
+export default function GameSetupPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-[#09090B] flex items-center justify-center text-sm text-[#A1A1AA]">
+          Chargement de la préparation de session...
+        </div>
+      }
+    >
+      <GameSetupContent />
+    </Suspense>
   );
 }

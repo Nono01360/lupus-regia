@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useState, use, useCallback } from 'react';
-import { useRouter } from 'next/navigation';
+import { useEffect, useState, useCallback, Suspense } from 'react';
+import { useRouter, useParams } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { offlineDb } from '@/lib/offline/db';
 import { resolveNightTurn, type NightEventRecord, type ResolutionOutput } from '@/lib/engine/night-resolver';
@@ -42,8 +42,9 @@ interface NightLock {
   expires_at: string;
 }
 
-export default function LiveRegiePage({ params }: { params: Promise<{ gameId: string }> }) {
-  const { gameId } = use(params);
+function LiveRegieContent() {
+  const params = useParams<{ gameId: string }>();
+  const gameId = params.gameId;
   const router = useRouter();
   const supabase = createClient();
 
@@ -893,5 +894,18 @@ export default function LiveRegiePage({ params }: { params: Promise<{ gameId: st
         )}
       </main>
     </div>
+  );
+}
+export default function LiveRegiePage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-[#09090B] flex items-center justify-center text-sm text-[#A1A1AA]">
+          Chargement de la salle de régie...
+        </div>
+      }
+    >
+      <LiveRegieContent />
+    </Suspense>
   );
 }
