@@ -1,5 +1,6 @@
 'use client';
 
+import { PostMortemBoard } from '@/components/game/PostMortemBoard';
 import { DayVotePanel } from '@/components/game/DayVotePanel';
 import { useEffect, useState, useCallback, Suspense } from 'react';
 import { useRouter, useParams } from 'next/navigation';
@@ -546,6 +547,14 @@ function LiveRegieContent() {
                 roles={roles}
                 isRegisseur={isRegisseur}
                 onVoteApplied={refreshAllData}
+            />
+            )}
+            {game.status === 'finished' && (
+            <PostMortemBoard
+                game={game}
+                players={players}
+                roles={roles}
+                eventsLog={eventsLog}
             />
             )}
             {/* Navigation Tactile Multi-MJ */}
