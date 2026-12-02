@@ -1,7 +1,9 @@
 import type { Metadata, Viewport } from 'next';
-import './globals.css';
 import { Suspense } from 'react';
 import { GlobalSystemBanner } from '@/components/system/GlobalSystemBanner';
+import { ThemeToggle } from '@/components/ui/ThemeToggle';
+import { SupportWidget } from '@/components/support/SupportWidget';
+import './globals.css';
 
 export const metadata: Metadata = {
   title: 'LUPUS REGIA — Régie Live-Ops Multi-MJ',
@@ -9,7 +11,7 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-  themeColor: '#09090B',
+  themeColor: '#FAF8F5',
   width: 'device-width',
   initialScale: 1,
   maximumScale: 1,
@@ -21,12 +23,14 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="fr" className="dark">
-      <body className="min-h-screen bg-[#09090B] text-[#FAFAFA] antialiased selection:bg-rose-600/30 selection:text-rose-200">
+    <html lang="fr" data-theme="light">
+      <body className="min-h-screen antialiased selection:bg-rose-600/20 selection:text-rose-700">
         <Suspense fallback={null}>
           <GlobalSystemBanner />
         </Suspense>
         {children}
+        <ThemeToggle />
+        <SupportWidget />
       </body>
     </html>
   );

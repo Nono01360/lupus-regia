@@ -17,6 +17,8 @@ import {
   Edit3,
   Archive,
   CheckCircle,
+  Users,
+  Gamepad2,
 } from 'lucide-react';
 
 interface PlatformConfigRecord {
@@ -55,7 +57,9 @@ export default function SuperAdminPage() {
 
   const [authorized, setAuthorized] = useState<boolean | null>(null);
   const [adminUserId, setAdminUserId] = useState<string | null>(null);
-  const [activeTab, setActiveTab] = useState<'telemetry' | 'roles' | 'system' | 'support' | 'audit'>('telemetry');
+  const [activeTab, setActiveTab] = useState<'telemetry' | 'users' | 'games' | 'roles' | 'system' | 'support' | 'audit'>('telemetry');
+  const [allUsers, setAllUsers] = useState<{ id: string; email: string; username: string; platform_role: string; is_suspended: boolean }[]>([]);
+  const [allGames, setAllGames] = useState<{ id: string; title: string; join_code: string; mj_pin: string; status: string; turn_number: number }[]>([]);
 
   // Télémétrie Live
   const [stats, setStats] = useState({
@@ -77,7 +81,7 @@ export default function SuperAdminPage() {
   // Tickets & Audit Logs
   const [tickets, setTickets] = useState<SupportTicketRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
-
+  
   const loadAdminData = useCallback(async () => {
     const [
       { count: activeGamesCount },
@@ -108,6 +112,14 @@ export default function SuperAdminPage() {
     if (configData) setConfig(configData as PlatformConfigRecord);
     if (ticketsData) setTickets(ticketsData as SupportTicketRecord[]);
     if (logsData) setAuditLogs(logsData as AuditLogRecord[]);
+
+    const [{ data: usersData }, { data: gamesData }] = await Promise.all([
+      supabase.from('profiles').select('id, email, username, platform_role, is_suspended').order('created_at', { ascending: false }),
+      supabase.from('games').select('id, title, join_code, mj_pin, status, turn_number').order('created_at', { ascending: false }),
+    ]);
+    if (usersData) setAllUsers(usersData);
+    if (gamesData) setAllGames(gamesData);
+
   }, [supabase]);
 
   useEffect(() => {
@@ -187,6 +199,25 @@ export default function SuperAdminPage() {
     await loadAdminData();
   }
 
+  async function handleUpdateUserRole(targetUserId: string, newRole: string) {
+    await supabase.from('profiles').update({ platform_role: newRole }).eq('id', targetUserId);
+    await logAdminAction(`SET_USER_ROLE_${newRole}`, 'profiles', targetUserId);
+    await loadAdminData();
+  }
+
+  async function handleToggleSuspendUser(targetUserId: string, currentSuspended: boolean) {
+    await supabase.from('profiles').update({ is_suspended: !currentSuspended }).eq('id', targetUserId);
+    await logAdminAction(!currentSuspended ? 'SUSPEND_USER' : 'UNSUSPEND_USER', 'profiles', targetUserId);
+    await loadAdminData();
+  }
+
+  async function handleDeleteGameAdmin(targetGameId: string) {
+    if (!confirm('Supprimer définitivement cette partie et tous ses joueurs ?')) return;
+    await supabase.from('games').delete().eq('id', targetGameId);
+    await logAdminAction('DELETE_GAME_FORCE', 'games', targetGameId);
+    await loadAdminData();
+  }
+
   async function handleResolveTicket(ticketId: string) {
     await supabase.from('support_tickets').update({ status: 'resolved' }).eq('id', ticketId);
     await logAdminAction('RESOLVE_TICKET', 'support_tickets', ticketId);
@@ -241,9 +272,10 @@ export default function SuperAdminPage() {
           </div>
         </header>
 
-        {/* Navigation Super-Admin */}
-        <nav className="grid grid-cols-2 sm:grid-cols-5 gap-2 bg-[#18181B] p-1.5 rounded-2xl border border-[#27272A]">
+        {/* Navigation Super-Admin (7 onglets) */}
+        <nav className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 bg-[#18181B] p-1.5 rounded-2xl border border-[#27272A]">
           <button
+            type="button"
             onClick={() => setActiveTab('telemetry')}
             className={`btn-tactical rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
               activeTab === 'telemetry' ? 'bg-amber-500 text-black' : 'text-[#A1A1AA] hover:text-white'
@@ -251,7 +283,29 @@ export default function SuperAdminPage() {
           >
             <Activity className="w-4 h-4" /> Télémétrie
           </button>
+
           <button
+            type="button"
+            onClick={() => setActiveTab('users')}
+            className={`btn-tactical rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
+              activeTab === 'users' ? 'bg-amber-500 text-black' : 'text-[#A1A1AA] hover:text-white'
+            }`}
+          >
+            <Users className="w-4 h-4" /> Utilisateurs ({allUsers.length})
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('games')}
+            className={`btn-tactical rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
+              activeTab === 'games' ? 'bg-amber-500 text-black' : 'text-[#A1A1AA] hover:text-white'
+            }`}
+          >
+            <Gamepad2 className="w-4 h-4" /> Parties ({allGames.length})
+          </button>
+
+          <button
+            type="button"
             onClick={() => setActiveTab('roles')}
             className={`btn-tactical rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
               activeTab === 'roles' ? 'bg-amber-500 text-black' : 'text-[#A1A1AA] hover:text-white'
@@ -259,15 +313,19 @@ export default function SuperAdminPage() {
           >
             <BookOpen className="w-4 h-4" /> Catalogue ({roles.length})
           </button>
+
           <button
+            type="button"
             onClick={() => setActiveTab('system')}
             className={`btn-tactical rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
               activeTab === 'system' ? 'bg-amber-500 text-black' : 'text-[#A1A1AA] hover:text-white'
             }`}
           >
-            <Wrench className="w-4 h-4" /> Maintenance & Flags
+            <Wrench className="w-4 h-4" /> Système
           </button>
+
           <button
+            type="button"
             onClick={() => setActiveTab('support')}
             className={`btn-tactical rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
               activeTab === 'support' ? 'bg-amber-500 text-black' : 'text-[#A1A1AA] hover:text-white'
@@ -275,7 +333,9 @@ export default function SuperAdminPage() {
           >
             <LifeBuoy className="w-4 h-4" /> Tickets ({tickets.filter((t) => t.status === 'open').length})
           </button>
+
           <button
+            type="button"
             onClick={() => setActiveTab('audit')}
             className={`btn-tactical rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
               activeTab === 'audit' ? 'bg-amber-500 text-black' : 'text-[#A1A1AA] hover:text-white'
@@ -521,6 +581,72 @@ export default function SuperAdminPage() {
               <div key={log.id} className="text-xs font-mono py-2 border-b border-[#27272A] last:border-0 flex justify-between">
                 <span className="text-amber-300">{log.action}</span>
                 <span className="text-[#A1A1AA]">{new Date(log.created_at).toLocaleString('fr-FR')}</span>
+              </div>
+            ))}
+          </section>
+        )}
+
+        {/* ONGLET UTILISATEURS */}
+        {activeTab === 'users' && (
+          <section className="space-y-3">
+            {allUsers.map((u) => (
+              <div key={u.id} className="bg-[#18181B] border border-[#27272A] rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="font-bold text-sm">{u.username} <span className="text-xs font-normal text-[#A1A1AA]">({u.email})</span></p>
+                  <p className="text-xs font-mono text-amber-500">Rôle : {u.platform_role} {u.is_suspended ? '• SUSPENDU' : ''}</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <select
+                    value={u.platform_role}
+                    onChange={(e) => handleUpdateUserRole(u.id, e.target.value)}
+                    className="h-10 px-2.5 rounded-xl bg-[#09090B] border border-[#27272A] text-xs"
+                  >
+                    <option value="user">Organisateur (user)</option>
+                    <option value="support_agent">Agent Support</option>
+                    <option value="super_admin">Super-Admin</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => handleToggleSuspendUser(u.id, u.is_suspended)}
+                    className={`h-10 px-3 rounded-xl text-xs font-semibold cursor-pointer ${
+                      u.is_suspended ? 'bg-emerald-600 text-white' : 'bg-rose-600 text-white'
+                    }`}
+                  >
+                    {u.is_suspended ? 'Réactiver' : 'Suspendre'}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </section>
+        )}
+
+        {/* ONGLET TOUTES LES PARTIES */}
+        {activeTab === 'games' && (
+          <section className="space-y-3">
+            {allGames.map((g) => (
+              <div key={g.id} className="bg-[#18181B] border border-[#27272A] rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <p className="font-bold text-sm">{g.title}</p>
+                  <p className="text-xs font-mono text-[#A1A1AA]">
+                    Code : {g.join_code} • PIN : {g.mj_pin} • Phase : {g.status} (Tour {g.turn_number})
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => router.push(`/game/${g.id}`)}
+                    className="h-10 px-3 rounded-xl bg-emerald-600 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Entrer en Régie
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteGameAdmin(g.id)}
+                    className="h-10 px-3 rounded-xl bg-rose-600 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    Supprimer
+                  </button>
+                </div>
               </div>
             ))}
           </section>

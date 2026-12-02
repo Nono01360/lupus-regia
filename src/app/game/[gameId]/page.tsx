@@ -45,6 +45,20 @@ interface NightLock {
   expires_at: string;
 }
 
+const ABILITY_LABELS_FR: Record<string, string> = {
+  KILL: 'Éliminer / Dévorer une cible',
+  ABSOLUTE_KILL: 'Élimination absolue (Potion de mort / Tir)',
+  PROTECT: 'Protéger un joueur contre les Loups',
+  HEAL: 'Ressusciter la victime des Loups (Potion de vie)',
+  INSPECT_ROLE: 'Découvrir le rôle exact d’un joueur',
+  INSPECT_CAMP: 'Flairer un groupe de 3 joueurs (Renard)',
+  LINK_PLAYERS: 'Lier des joueurs (Amoureux / Modèle)',
+  CONVERT_CAMP: 'Infecter la victime (Transformer en Loup-Garou)',
+  BLOCK_ABILITY: 'Neutraliser les pouvoirs d’un joueur',
+  MODIFY_VOTE_WEIGHT: 'Ajouter +2 voix contre un joueur (Corbeau)',
+  CUSTOM_NARRATIVE: 'Action spéciale / Charmer',
+};
+
 function LiveRegieContent() {
   const params = useParams<{ gameId: string }>();
   const gameId = params.gameId;
@@ -617,89 +631,168 @@ function LiveRegieContent() {
                 )}
 
                 {/* Modale de saisie d'action nocturne */}
-                {activeRoleForAction && (
-                  <div className="bg-[#18181B] border-2 border-rose-500 rounded-2xl p-5 space-y-4 shadow-2xl">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <span className="text-xs font-mono text-rose-400 uppercase">
-                          Priorité {activeRoleForAction.wake_priority} • {activeRoleForAction.camp}
-                        </span>
-                        <h3 className="text-lg font-bold">{activeRoleForAction.name}</h3>
-                      </div>
-                      <button
-                        onClick={() => handleReleaseRoleLock(activeRoleForAction.id)}
-                        className="px-3 py-1.5 rounded-lg bg-[#27272A] text-xs flex items-center gap-1 cursor-pointer"
-                      >
-                        <Unlock className="w-3.5 h-3.5" /> Libérer
-                      </button>
-                    </div>
+                {activeRoleForAction && (() => {
+                  const currentAbility =
+                    activeRoleForAction.abilities.find((a) => a.type === selectedAbilityType) ??
+                    activeRoleForAction.abilities[0];
+                  const maxTargets = currentAbility?.target_count ?? 1;
+                  const actor = players.find((p) => p.is_alive && p.role_id === activeRoleForAction.id);
 
-                    <p className="text-xs text-amber-200/90 bg-amber-500/10 border border-amber-500/30 p-3 rounded-xl">
-                      <strong>Guide MJ :</strong> {activeRoleForAction.mj_guide}
-                    </p>
+                  // Identifier la victime actuelle des Loups sur ce tour (pour Sorcière HEAL et Infect Père)
+                  const wolfEventsThisTurn = eventsLog.filter(
+                    (e) => e.turn_number === game.turn_number && !e.is_cancelled && e.event_type === 'KILL'
+                  );
+                  const wolfVictimIds = new Set(wolfEventsThisTurn.flatMap((e) => e.target_player_ids));
 
-                    {activeRoleForAction.abilities.length > 0 && (
-                      <div>
-                        <label className="block text-xs uppercase text-[#A1A1AA] mb-1.5">Pouvoir activé</label>
-                        <select
-                          value={selectedAbilityType}
-                          onChange={(e) => setSelectedAbilityType(e.target.value)}
-                          className="w-full h-12 px-3 rounded-xl bg-[#09090B] border border-[#27272A] text-sm"
+                  // Filtrer uniquement les joueurs éligibles à cette action
+                  const eligiblePlayers = players.filter((p) => {
+                    if (!p.is_alive) return false;
+                    if (currentAbility?.allow_self === false && actor && p.id === actor.id) return false;
+
+                    if (selectedAbilityType === 'HEAL' || selectedAbilityType === 'CONVERT_CAMP') {
+                      return wolfVictimIds.has(p.id);
+                    }
+                    if (currentAbility?.params?.target_camp_restriction === 'Loups-Garous') {
+                      return p.current_camp === 'Loups-Garous';
+                    }
+                    if (selectedAbilityType === 'KILL' && activeRoleForAction.camp === 'Loups-Garous' && !currentAbility?.params?.target_camp_restriction) {
+                      return p.current_camp !== 'Loups-Garous';
+                    }
+                    return true;
+                  });
+
+                  // Révélation instantanée Voyante (INSPECT_ROLE) & Renard (INSPECT_CAMP)
+                  const inspectedTargets = eligiblePlayers.filter((p) => selectedTargetIds.includes(p.id));
+                  const foxFoundWolf = inspectedTargets.some((p) => p.current_camp === 'Loups-Garous');
+
+                  return (
+                    <div className="bg-[#18181B] border-2 border-rose-500 rounded-2xl p-5 space-y-4 shadow-2xl">
+                      <div className="flex items-center justify-between">
+                        <div>
+                          <span className="text-xs font-mono text-rose-400 uppercase">
+                            Priorité {activeRoleForAction.wake_priority} • {activeRoleForAction.camp}
+                          </span>
+                          <h3 className="text-lg font-bold">{activeRoleForAction.name}</h3>
+                        </div>
+                        <button
+                          onClick={() => handleReleaseRoleLock(activeRoleForAction.id)}
+                          className="px-3 py-1.5 rounded-lg bg-[#27272A] text-xs flex items-center gap-1 cursor-pointer"
                         >
-                          {activeRoleForAction.abilities.map((ab, idx) => (
-                            <option key={idx} value={ab.type}>
-                              {ab.type} (Cibles : {ab.target_count})
-                            </option>
-                          ))}
-                        </select>
+                          <Unlock className="w-3.5 h-3.5" /> Libérer
+                        </button>
                       </div>
-                    )}
 
-                    <div>
-                      <label className="block text-xs uppercase text-[#A1A1AA] mb-2">
-                        Sélectionner la ou les cibles ({selectedTargetIds.length} sélectionnée(s))
-                      </label>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-1">
-                        {players
-                          .filter((p) => p.is_alive)
-                          .map((p) => {
-                            const isSelected = selectedTargetIds.includes(p.id);
+                      <p className="text-xs text-amber-700 dark:text-amber-200 bg-amber-500/15 border border-amber-500/30 p-3 rounded-xl">
+                        <strong>Guide MJ :</strong> {activeRoleForAction.mj_guide}
+                      </p>
+
+                      {activeRoleForAction.abilities.length > 0 && (
+                        <div>
+                          <label className="block text-xs uppercase text-[#A1A1AA] mb-1.5">Action à effectuer</label>
+                          <select
+                            value={selectedAbilityType}
+                            onChange={(e) => {
+                              setSelectedAbilityType(e.target.value);
+                              setSelectedTargetIds([]);
+                            }}
+                            className="w-full h-12 px-3 rounded-xl bg-[#09090B] border border-[#27272A] text-sm font-medium"
+                          >
+                            {activeRoleForAction.abilities.map((ab, idx) => (
+                              <option key={idx} value={ab.type}>
+                                {ABILITY_LABELS_FR[ab.type] ?? ab.type} (Max : {ab.target_count} cible{ab.target_count > 1 ? 's' : ''})
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      )}
+
+                      {/* Encart de révélation immédiate pour la Voyante */}
+                      {selectedAbilityType === 'INSPECT_ROLE' && inspectedTargets.length > 0 && (
+                        <div className="p-4 rounded-xl bg-indigo-500/15 border border-indigo-500/40 space-y-1">
+                          <p className="text-xs uppercase font-bold text-indigo-400">Vision de la Voyante (À montrer au joueur) :</p>
+                          {inspectedTargets.map((target) => {
+                            const targetRole = roles.find((r) => r.id === target.role_id);
                             return (
-                              <button
-                                key={p.id}
-                                type="button"
-                                onClick={() =>
-                                  setSelectedTargetIds((prev) =>
-                                    prev.includes(p.id) ? prev.filter((id) => id !== p.id) : [...prev, p.id]
-                                  )
-                                }
-                                className={`p-3 rounded-xl border text-left text-xs flex items-center justify-between transition cursor-pointer ${
-                                  isSelected
-                                    ? 'bg-rose-600/20 border-rose-500 text-white'
-                                    : 'bg-[#09090B] border-[#27272A] text-[#A1A1AA]'
-                                }`}
-                              >
-                                <span>
-                                  {p.badge_number && <strong className="font-mono text-rose-400 mr-1">#{p.badge_number}</strong>}
-                                  {p.full_name} {p.zone && `(${p.zone})`}
-                                </span>
-                                {isSelected && <CheckCircle2 className="w-4 h-4 text-rose-400" />}
-                              </button>
+                              <p key={target.id} className="text-base font-bold">
+                                {target.full_name} est : <span className="text-rose-500">{targetRole?.name ?? 'Inconnu'}</span> ({target.current_camp})
+                              </p>
                             );
                           })}
-                      </div>
-                    </div>
+                        </div>
+                      )}
 
-                    <button
-                      type="button"
-                      disabled={submittingAction}
-                      onClick={handleSubmitNightAction}
-                      className="btn-tactical w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 font-semibold text-sm text-white cursor-pointer"
-                    >
-                      {submittingAction ? 'Enregistrement...' : 'Valider l’Action Nocturne'}
-                    </button>
-                  </div>
-                )}
+                      {/* Encart de révélation immédiate pour le Renard */}
+                      {selectedAbilityType === 'INSPECT_CAMP' && inspectedTargets.length > 0 && (
+                        <div className="p-4 rounded-xl bg-amber-500/15 border border-amber-500/40 space-y-1">
+                          <p className="text-xs uppercase font-bold text-amber-500">Flair du Renard ({inspectedTargets.length}/{maxTargets} sélectionnés) :</p>
+                          <p className="text-sm font-bold">
+                            {foxFoundWolf
+                              ? 'OUI — Au moins un Loup-Garou se cache dans ce groupe (Le Renard conserve son pouvoir).'
+                              : 'NON — Aucun Loup-Garou dans ce groupe (Le Renard perd son pouvoir).'}
+                          </p>
+                        </div>
+                      )}
+
+                      <div>
+                        <label className="block text-xs uppercase text-[#A1A1AA] mb-2">
+                          Joueurs éligibles ({selectedTargetIds.length} / {maxTargets} max)
+                        </label>
+
+                        {eligiblePlayers.length === 0 ? (
+                          <p className="text-xs text-[#A1A1AA] p-3 rounded-xl bg-[#09090B] border border-[#27272A]">
+                            Aucune cible éligible pour cette action actuellement (ex: aucune victime des Loups à sauver).
+                          </p>
+                        ) : (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-1">
+                            {eligiblePlayers.map((p) => {
+                              const isSelected = selectedTargetIds.includes(p.id);
+                              const limitReached = !isSelected && selectedTargetIds.length >= maxTargets;
+
+                              return (
+                                <button
+                                  key={p.id}
+                                  type="button"
+                                  disabled={limitReached}
+                                  onClick={() =>
+                                    setSelectedTargetIds((prev) =>
+                                      prev.includes(p.id)
+                                        ? prev.filter((id) => id !== p.id)
+                                        : prev.length < maxTargets
+                                        ? [...prev, p.id]
+                                        : prev
+                                    )
+                                  }
+                                  className={`p-3 rounded-xl border text-left text-xs flex items-center justify-between transition ${
+                                    isSelected
+                                      ? 'bg-rose-600/20 border-rose-500 font-semibold cursor-pointer'
+                                      : limitReached
+                                      ? 'bg-[#09090B] border-[#27272A] opacity-40 cursor-not-allowed'
+                                      : 'bg-[#09090B] border-[#27272A] hover:border-rose-400 cursor-pointer'
+                                  }`}
+                                >
+                                  <span>
+                                    {p.badge_number && <strong className="font-mono text-rose-500 mr-1">#{p.badge_number}</strong>}
+                                    {p.full_name} {p.zone && `(${p.zone})`}
+                                  </span>
+                                  {isSelected && <CheckCircle2 className="w-4 h-4 text-rose-500" />}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={submittingAction || (maxTargets > 0 && selectedTargetIds.length === 0)}
+                        onClick={handleSubmitNightAction}
+                        className="btn-tactical w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 font-semibold text-sm text-white cursor-pointer"
+                      >
+                        {submittingAction ? 'Enregistrement...' : 'Valider l’Action Nocturne'}
+                      </button>
+                    </div>
+                  );
+                })()}
 
                 {/* Liste chronologique des rôles à appeler */}
                 <div className="space-y-2.5">
