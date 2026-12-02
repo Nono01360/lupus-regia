@@ -141,8 +141,13 @@ export default function OrganizerDashboardPage() {
 
       setGames([newGame as GameRecord, ...games]);
       setTitle('');
-    } catch (err) {
-      alert(err instanceof Error ? err.message : 'Erreur lors de la création de la partie.');
+    } catch (err: unknown) {
+      console.error('Détail erreur création partie :', err);
+      const message =
+        typeof err === 'object' && err !== null && 'message' in err
+          ? String((err as { message: unknown }).message)
+          : 'Erreur inconnue lors de la création de la partie.';
+      alert(`Erreur Supabase : ${message}`);
     } finally {
       setCreating(false);
     }
