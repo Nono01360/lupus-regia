@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import './globals.css';
+import { Suspense } from 'react';
 import { GlobalSystemBanner } from '@/components/system/GlobalSystemBanner';
 
 export const metadata: Metadata = {
@@ -22,10 +23,9 @@ export default function RootLayout({
   return (
     <html lang="fr" className="dark">
       <body className="min-h-screen bg-[#09090B] text-[#FAFAFA] antialiased selection:bg-rose-600/30 selection:text-rose-200">
-        <body className="min-h-screen bg-[#09090B] text-[#FAFAFA] antialiased selection:bg-rose-600/30 selection:text-rose-200">
-        <GlobalSystemBanner />
-        {children}
-      </body>
+        <Suspense fallback={null}>
+          <GlobalSystemBanner />
+        </Suspense>
         {children}
       </body>
     </html>
