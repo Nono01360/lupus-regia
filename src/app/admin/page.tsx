@@ -40,6 +40,7 @@ interface SupportTicketRecord {
   subject: string;
   description: string;
   status: string;
+  diagnostic_context?: Record<string, unknown> | null;
   created_at: string;
 }
 
@@ -633,6 +634,26 @@ export default function SuperAdminPage() {
                       </button>
                     )}
                   </div>
+
+                  {/* Encart Données de Diagnostic Technique */}
+                  {(() => {
+                    const currentTicket = tickets.find((t) => t.id === selectedTicketId);
+                    const diag = currentTicket?.diagnostic_context;
+                    if (!diag || Object.keys(diag).length === 0) return null;
+
+                    return (
+                      <div className="p-3 rounded-xl bg-[#09090B] border border-[#27272A] mb-3 text-[11px] font-mono space-y-1">
+                        <p className="font-bold uppercase text-amber-500">Télémétrie & Diagnostic Client :</p>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-0.5 text-[#A1A1AA]">
+                          {Object.entries(diag).map(([key, val]) => (
+                            <p key={key} className="truncate" title={String(val)}>
+                              <span className="font-semibold text-white">{key} :</span> {String(val)}
+                            </p>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   <div className="flex-1 overflow-y-auto space-y-2.5 p-3 rounded-xl bg-[#09090B] border border-[#27272A] max-h-72 mb-3">
                     {ticketMessages.length === 0 ? (

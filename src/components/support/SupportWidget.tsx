@@ -130,8 +130,12 @@ export function SupportWidget() {
           subject: subject.trim(),
           description: description.trim(),
           diagnostic_context: {
-            url: typeof window !== 'undefined' ? window.location.pathname : '',
+            route: typeof window !== 'undefined' ? window.location.pathname : 'inconnue',
             online: typeof navigator !== 'undefined' ? navigator.onLine : true,
+            viewport: typeof window !== 'undefined' ? `${window.innerWidth}x${window.innerHeight}` : 'inconnu',
+            language: typeof navigator !== 'undefined' ? navigator.language : 'fr',
+            userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : 'inconnu',
+            timestamp: new Date().toISOString(),
           },
         })
         .select('*')
