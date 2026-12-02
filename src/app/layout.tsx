@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import './globals.css';
+import { GlobalSystemBanner } from '@/components/system/GlobalSystemBanner';
 
 export const metadata: Metadata = {
   title: 'LUPUS REGIA — Régie Live-Ops Multi-MJ',
@@ -21,6 +22,10 @@ export default function RootLayout({
   return (
     <html lang="fr" className="dark">
       <body className="min-h-screen bg-[#09090B] text-[#FAFAFA] antialiased selection:bg-rose-600/30 selection:text-rose-200">
+        <body className="min-h-screen bg-[#09090B] text-[#FAFAFA] antialiased selection:bg-rose-600/30 selection:text-rose-200">
+        <GlobalSystemBanner />
+        {children}
+      </body>
         {children}
       </body>
     </html>

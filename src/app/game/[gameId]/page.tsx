@@ -28,6 +28,7 @@ import {
   Tag,
   ArrowLeft,
 } from 'lucide-react';
+import { SlideToConfirm } from '@/components/ui/SlideToConfirm';
 
 interface LocalGmIdentity {
   gmId: string;
@@ -859,14 +860,12 @@ function LiveRegieContent() {
                 </div>
 
                 {isRegisseur && (
-                  <button
-                    type="button"
+                  <SlideToConfirm
+                    label="Glisser pour appliquer le réveil du matin"
+                    variant="emerald"
                     disabled={applyingResolution}
-                    onClick={handleApplyMorningResolution}
-                    className="btn-tactical w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 font-bold text-sm text-white cursor-pointer"
-                  >
-                    {applyingResolution ? 'Application en cours...' : 'Valider le Réveil & Appliquer les Décès'}
-                  </button>
+                    onConfirm={handleApplyMorningResolution}
+                  />
                 )}
               </section>
             )}
