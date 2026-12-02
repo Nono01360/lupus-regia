@@ -1,5 +1,6 @@
 'use client';
 
+import { TeamInvitesPanel } from '@/components/game/TeamInvitesPanel';
 import { PostMortemBoard } from '@/components/game/PostMortemBoard';
 import { DayVotePanel } from '@/components/game/DayVotePanel';
 import { useEffect, useState, useCallback, Suspense } from 'react';
@@ -461,6 +462,7 @@ function LiveRegieContent() {
       </header>
 
       <main className="max-w-6xl mx-auto p-4 space-y-6 pb-24 sm:pb-8">
+        <TeamInvitesPanel gameId={game.id} isRegisseur={isRegisseur} />
         {/* Pupitre Régisseur Principal : Machine à États & Chronomètres Maîtres */}
         {isRegisseur && !isZeroSpoiler && (
           <section className="bg-[#18181B] border border-[#27272A] rounded-2xl p-4 space-y-3">
