@@ -60,6 +60,9 @@ export default function SuperAdminPage() {
   const [activeTab, setActiveTab] = useState<'telemetry' | 'users' | 'games' | 'roles' | 'system' | 'support' | 'audit'>('telemetry');
   const [allUsers, setAllUsers] = useState<{ id: string; email: string; username: string; platform_role: string; is_suspended: boolean }[]>([]);
   const [allGames, setAllGames] = useState<{ id: string; title: string; join_code: string; mj_pin: string; status: string; turn_number: number }[]>([]);
+  const [selectedTicketId, setSelectedTicketId] = useState<string | null>(null);
+  const [ticketMessages, setTicketMessages] = useState<{ id: string; sender_name: string; is_admin_reply: boolean; content: string; created_at: string }[]>([]);
+  const [adminReplyText, setAdminReplyText] = useState('');
 
   // Télémétrie Live
   const [stats, setStats] = useState({
@@ -222,6 +225,35 @@ export default function SuperAdminPage() {
     await supabase.from('support_tickets').update({ status: 'resolved' }).eq('id', ticketId);
     await logAdminAction('RESOLVE_TICKET', 'support_tickets', ticketId);
     await loadAdminData();
+  }
+
+  async function handleOpenTicketThread(ticketId: string) {
+    setSelectedTicketId(ticketId);
+    const { data } = await supabase
+      .from('support_messages')
+      .select('*')
+      .eq('ticket_id', ticketId)
+      .order('created_at', { ascending: true });
+    if (data) setTicketMessages(data);
+  }
+
+  async function handleSendAdminReply(e: React.FormEvent) {
+    e.preventDefault();
+    if (!selectedTicketId || !adminReplyText.trim()) return;
+
+    const content = adminReplyText.trim();
+    setAdminReplyText('');
+
+    await supabase.from('support_messages').insert({
+      ticket_id: selectedTicketId,
+      sender_id: adminUserId,
+      sender_name: 'Nolann Admin',
+      is_admin_reply: true,
+      content,
+    });
+
+    await logAdminAction('REPLY_SUPPORT_TICKET', 'support_tickets', selectedTicketId);
+    await handleOpenTicketThread(selectedTicketId);
   }
 
   if (authorized === null) {
@@ -542,35 +574,110 @@ export default function SuperAdminPage() {
 
         {/* ONGLET 4 : TICKETS SUPPORT */}
         {activeTab === 'support' && (
-          <section className="space-y-3">
-            {tickets.length === 0 ? (
-              <div className="bg-[#18181B] border border-[#27272A] rounded-2xl p-8 text-center text-xs text-[#A1A1AA]">
-                Aucun ticket support enregistré.
-              </div>
-            ) : (
-              tickets.map((t) => (
-                <div
-                  key={t.id}
-                  className="bg-[#18181B] border border-[#27272A] rounded-2xl p-4 flex items-center justify-between gap-4"
-                >
-                  <div className="text-xs space-y-1">
-                    <span className="font-mono text-amber-300">
-                      #{t.ticket_number} • [{t.severity.toUpperCase()}] • {t.status}
-                    </span>
-                    <h3 className="font-bold text-sm text-white">{t.subject}</h3>
-                    <p className="text-[#A1A1AA]">{t.description}</p>
-                  </div>
-                  {t.status !== 'resolved' && (
-                    <button
-                      onClick={() => handleResolveTicket(t.id)}
-                      className="btn-tactical px-3 rounded-xl bg-emerald-600/20 border border-emerald-500/40 text-emerald-300 text-xs flex items-center gap-1 cursor-pointer"
-                    >
-                      <CheckCircle className="w-4 h-4" /> Résoudre
-                    </button>
-                  )}
+          <section className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+            {/* Liste des tickets à gauche */}
+            <div className="lg:col-span-5 space-y-2.5">
+              {tickets.length === 0 ? (
+                <div className="bg-[#18181B] border border-[#27272A] rounded-2xl p-8 text-center text-xs text-[#A1A1AA]">
+                  Aucun ticket support enregistré.
                 </div>
-              ))
-            )}
+              ) : (
+                tickets.map((t) => (
+                  <div
+                    key={t.id}
+                    onClick={() => handleOpenTicketThread(t.id)}
+                    className={`bg-[#18181B] border rounded-2xl p-4 cursor-pointer transition space-y-1.5 ${
+                      selectedTicketId === t.id ? 'border-amber-500' : 'border-[#27272A] hover:border-amber-400'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-mono text-amber-500">
+                        #{t.ticket_number} • [{t.severity.toUpperCase()}]
+                      </span>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[11px] ${
+                          t.status === 'resolved'
+                            ? 'bg-emerald-500/15 text-emerald-500'
+                            : 'bg-rose-500/15 text-rose-500'
+                        }`}
+                      >
+                        {t.status}
+                      </span>
+                    </div>
+                    <h3 className="font-bold text-sm">{t.subject}</h3>
+                    <p className="text-xs text-[#A1A1AA] line-clamp-2">{t.description}</p>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* Fil de discussion temps réel à droite */}
+            <div className="lg:col-span-7 bg-[#18181B] border border-[#27272A] rounded-2xl p-5 flex flex-col justify-between min-h-[380px]">
+              {!selectedTicketId ? (
+                <div className="flex-1 flex items-center justify-center text-xs text-[#A1A1AA]">
+                  Cliquez sur un ticket à gauche pour lire l’échange et répondre à l’utilisateur.
+                </div>
+              ) : (
+                <>
+                  <div className="flex items-center justify-between border-b border-[#27272A] pb-3 mb-3">
+                    <h3 className="font-bold text-sm">
+                      Discussion Ticket #{tickets.find((t) => t.id === selectedTicketId)?.ticket_number}
+                    </h3>
+                    {tickets.find((t) => t.id === selectedTicketId)?.status !== 'resolved' && (
+                      <button
+                        type="button"
+                        onClick={() => handleResolveTicket(selectedTicketId)}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                      >
+                        <CheckCircle className="w-3.5 h-3.5" /> Marquer Résolu
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto space-y-2.5 p-3 rounded-xl bg-[#09090B] border border-[#27272A] max-h-72 mb-3">
+                    {ticketMessages.length === 0 ? (
+                      <p className="text-xs text-[#A1A1AA]">
+                        {tickets.find((t) => t.id === selectedTicketId)?.description}
+                      </p>
+                    ) : (
+                      ticketMessages.map((msg) => (
+                        <div
+                          key={msg.id}
+                          className={`p-3 rounded-xl text-xs max-w-[85%] space-y-1 ${
+                            msg.is_admin_reply
+                              ? 'bg-amber-500/20 border border-amber-500/40 ml-auto'
+                              : 'bg-[#18181B] border border-[#27272A] mr-auto'
+                          }`}
+                        >
+                          <p className="font-bold text-[11px] opacity-80">
+                            {msg.sender_name} •{' '}
+                            {new Date(msg.created_at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}
+                          </p>
+                          <p className="whitespace-pre-wrap">{msg.content}</p>
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  <form onSubmit={handleSendAdminReply} className="flex gap-2">
+                    <input
+                      type="text"
+                      required
+                      placeholder="Répondre au demandeur en direct..."
+                      value={adminReplyText}
+                      onChange={(e) => setAdminReplyText(e.target.value)}
+                      className="flex-1 h-11 px-3 rounded-xl bg-[#09090B] border border-[#27272A] text-xs"
+                    />
+                    <button
+                      type="submit"
+                      className="h-11 px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-black font-bold text-xs cursor-pointer"
+                    >
+                      Répondre
+                    </button>
+                  </form>
+                </>
+              )}
+            </div>
           </section>
         )}
 
