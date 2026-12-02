@@ -593,6 +593,7 @@ function LiveRegieContent() {
       const { error } = await supabase.from('game_events_log').insert({
         game_id: game.id,
         turn_number: game.turn_number,
+        phase: game.status,
         event_type: selectedAbilityType || 'CUSTOM_NARRATIVE',
         target_player_ids: selectedTargetIds,
         is_cancelled: false,
@@ -699,6 +700,7 @@ function LiveRegieContent() {
         .insert({
           game_id: game.id,
           turn_number: game.turn_number,
+          phase: game.status,
           event_type: 'MORNING_DEATHS_COMMITTED',
           target_player_ids: uniqueVictimIds,
           is_cancelled: false,
@@ -741,6 +743,7 @@ function LiveRegieContent() {
         .insert({
           game_id: game.id,
           turn_number: game.turn_number,
+          phase: game.status,
           event_type: 'DAY_VOTE_EXECUTION',
           target_player_ids: [executedId],
           is_cancelled: false,
