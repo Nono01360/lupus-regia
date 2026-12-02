@@ -4,6 +4,7 @@ import { Suspense, useEffect, useState, useCallback } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { TeamInvitesPanel } from '@/components/game/TeamInvitesPanel';
+import { CompositionBuilderModal } from '@/components/game/CompositionBuilderModal';
 import {
   ArrowLeft,
   Wifi,
@@ -12,7 +13,6 @@ import {
   Sun,
   Sparkles,
   Vote,
-  Users,
   ScrollText,
   Lock,
   Unlock,
@@ -27,6 +27,12 @@ import {
   Volume2,
   EyeOff,
   AlertTriangle,
+  UserPlus,
+  Trash2,
+  Shuffle,
+  Edit3,
+  Check,
+  X,
 } from 'lucide-react';
 
 interface GameData {
@@ -97,7 +103,7 @@ const ABILITY_LABELS_FR: Record<string, string> = {
   CONVERT_CAMP: 'Infection (Infect Père des Loups)',
   BLOCK_ABILITY: 'Neutralisation des pouvoirs',
   MODIFY_VOTE_WEIGHT: 'Malédiction +2 voix (Corbeau)',
-  CUSTOM_NARRATIVE: 'Action spéciale / Charme (Joueur de Flûte)',
+  CUSTOM_NARRATIVE: 'Action spéciale / Charmer (Joueur de Flûte)',
   MORNING_DEATHS_COMMITTED: 'Publication officielle des morts de la nuit',
   DAY_VOTE_EXECUTION: 'Exécution par le Vote du Village',
 };
@@ -120,7 +126,6 @@ function LiveRegieContent() {
   const [gmAssignedZone, setGmAssignedZone] = useState<string | null>(null);
   const [filterByMyZone, setFilterByMyZone] = useState(false);
 
-  // Onglet réservé au Régisseur (les MJ Terrain et Régie Son ont une vue strictement guidée par la phase)
   const [regisseurTab, setRegisseurTab] = useState<'live' | 'team' | 'journal'>('live');
   const [isOnline, setIsOnline] = useState(true);
   const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
@@ -136,6 +141,19 @@ function LiveRegieContent() {
   // États vote diurne
   const [voteTargetId, setVoteTargetId] = useState<string>('');
   const [submittingVote, setSubmittingVote] = useState(false);
+
+  // États gestion joueurs en direct (Régisseur / Co-Régisseur uniquement)
+  const [isCompoModalOpen, setIsCompoModalOpen] = useState(false);
+  const [newPlayerBadge, setNewPlayerBadge] = useState('');
+  const [newPlayerName, setNewPlayerName] = useState('');
+  const [newPlayerZone, setNewPlayerZone] = useState('');
+  const [newPlayerRoleId, setNewPlayerRoleId] = useState('');
+  const [addingPlayer, setAddingPlayer] = useState(false);
+
+  const [editingPlayerId, setEditingPlayerId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editBadge, setEditBadge] = useState('');
+  const [editZone, setEditZone] = useState('');
 
   const isNonSpoilSound = gmRoleType === 'regie_son';
 
@@ -202,7 +220,14 @@ function LiveRegieContent() {
       setGmAssignedZone(resolvedZone);
     }
 
-    if (rolesRows) setRoles(rolesRows as RoleCatalogItem[]);
+    if (rolesRows) {
+      setRoles(rolesRows as RoleCatalogItem[]);
+      setNewPlayerRoleId((prev) => {
+        if (prev) return prev;
+        const villager = rolesRows.find((r) => r.name.toLowerCase().includes('simple villageois'));
+        return villager?.id ?? rolesRows[0]?.id ?? '';
+      });
+    }
     if (playersRows) setPlayers(playersRows as PlayerRecord[]);
     if (eventsRows) setEventsLog(eventsRows as EventLogRecord[]);
     setLoading(false);
@@ -239,7 +264,6 @@ function LiveRegieContent() {
     return () => clearInterval(interval);
   }, [game?.timer_ends_at]);
 
-  // Synchronisation temps réel
   useEffect(() => {
     if (!gameId) return;
 
@@ -266,7 +290,7 @@ function LiveRegieContent() {
   }, [gameId, loadGameState, supabase]);
 
   /**
-   * Évaluation automatique des conditions de victoire après chaque décès validé
+   * Évaluation automatique des conditions de victoire
    */
   const evaluateVictoryConditions = useCallback(
     async (
@@ -286,7 +310,6 @@ function LiveRegieContent() {
       let winnerCamp: string | null = null;
       let winnerReason: string | null = null;
 
-      // 1. Vérifier victoire de l'Ange (éliminé au vote du Tour 1)
       if (latestExecutionContext?.executedPlayerId && (latestExecutionContext.turnNumber ?? currentGame.turn_number) === 1) {
         const execPlayer = updatedPlayers.find((p) => p.id === latestExecutionContext.executedPlayerId);
         const execRole = allRoles.find((r) => r.id === execPlayer?.role_id);
@@ -296,7 +319,6 @@ function LiveRegieContent() {
         }
       }
 
-      // 2. Vérifier victoire du Joueur de Flûte (tous les autres survivants sont charmés)
       if (!winnerCamp) {
         const piper = alive.find((p) => {
           const r = allRoles.find((role) => role.id === p.role_id);
@@ -316,7 +338,6 @@ function LiveRegieContent() {
         }
       }
 
-      // 3. Vérifier victoire des Amoureux (les 2 seuls survivants sont liés)
       if (!winnerCamp && alive.length === 2) {
         const linkedIds = new Set(
           allEvents
@@ -329,26 +350,22 @@ function LiveRegieContent() {
         }
       }
 
-      // 4. Victoire d'un Solo unique survivant (ex: Loup-Garou Blanc)
       if (!winnerCamp && alive.length === 1 && aliveSolo.length === 1) {
         const soloRole = allRoles.find((r) => r.id === aliveSolo[0].role_id);
         winnerCamp = `Solo (${soloRole?.name ?? 'Solitaire'})`;
         winnerReason = `${aliveSolo[0].full_name} est l'unique survivant de la partie.`;
       }
 
-      // 5. Égalité totale (0 survivant)
       if (!winnerCamp && alive.length === 0) {
         winnerCamp = 'Aucun vainqueur (Égalité)';
         winnerReason = 'Tous les participants ont péri durant la partie.';
       }
 
-      // 6. Victoire du Village (0 Loup-Garou et 0 Solo en vie)
       if (!winnerCamp && aliveWolves.length === 0 && aliveSolo.length === 0 && aliveVillagers.length > 0) {
         winnerCamp = 'Village';
         winnerReason = 'Tous les Loups-Garous et menaces nocturnes ont été éliminés.';
       }
 
-      // 7. Victoire des Loups-Garous (plus aucun villageois ni solo vivant, ou supériorité numérique)
       if (!winnerCamp && aliveWolves.length > 0 && aliveVillagers.length === 0 && aliveSolo.length === 0) {
         winnerCamp = 'Loups-Garous';
         winnerReason = 'Les Loups-Garous ont dévoré l’ensemble du village.';
@@ -414,8 +431,12 @@ function LiveRegieContent() {
       setActiveRoleForAction(null);
       setRegisseurTab('live');
       await loadGameState();
-    } catch (err) {
-      alert(err instanceof Error ? err.message : 'Impossible de changer la phase de la partie.');
+    } catch (err: unknown) {
+      const detailedMsg =
+        typeof err === 'object' && err !== null && 'message' in err
+          ? String((err as { message: unknown }).message)
+          : 'Impossible de changer la phase de la partie.';
+      alert(`Erreur transition (${nextStatus}) : ${detailedMsg}`);
     } finally {
       setProcessingTransition(false);
     }
@@ -425,6 +446,100 @@ function LiveRegieContent() {
     if (!game || !isRegisseur) return;
     const timerEndsAt = minutes ? new Date(Date.now() + minutes * 60_000).toISOString() : null;
     await supabase.from('games').update({ timer_ends_at: timerEndsAt }).eq('id', game.id);
+    await loadGameState();
+  }
+
+  /* ===================================================================
+     GESTION DIRECTE DES JOUEURS EN RÉGIE (RÉGISSEUR / CO-RÉGISSEUR)
+     =================================================================== */
+  async function handleAddPlayerInRegie(e: React.FormEvent) {
+    e.preventDefault();
+    if (!game || !isRegisseur || !newPlayerName.trim()) return;
+    setAddingPlayer(true);
+
+    try {
+      const chosenRole = roles.find((r) => r.id === newPlayerRoleId);
+      const { error } = await supabase.from('players').insert({
+        game_id: game.id,
+        badge_number: newPlayerBadge.trim() || null,
+        full_name: newPlayerName.trim(),
+        zone: newPlayerZone.trim() || null,
+        role_id: chosenRole?.id ?? null,
+        current_camp: chosenRole?.camp ?? 'Village',
+        is_alive: true,
+      });
+
+      if (error) throw error;
+
+      setNewPlayerBadge('');
+      setNewPlayerName('');
+      setNewPlayerZone('');
+      await loadGameState();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Erreur lors de l’ajout du joueur.');
+    } finally {
+      setAddingPlayer(false);
+    }
+  }
+
+  async function handleQuickRoleUpdate(playerId: string, newRoleId: string) {
+    if (!isRegisseur) return;
+    const role = roles.find((r) => r.id === newRoleId);
+    if (!role) return;
+
+    await supabase
+      .from('players')
+      .update({
+        role_id: role.id,
+        current_camp: role.camp,
+      })
+      .eq('id', playerId);
+
+    await loadGameState();
+  }
+
+  async function handleTogglePlayerAlive(player: PlayerRecord) {
+    if (!game || !isRegisseur) return;
+    const nextAlive = !player.is_alive;
+
+    await supabase
+      .from('players')
+      .update({
+        is_alive: nextAlive,
+        death_turn: nextAlive ? null : game.turn_number,
+        death_reason: nextAlive ? null : 'Modification Régie',
+      })
+      .eq('id', player.id);
+
+    await loadGameState();
+  }
+
+  function startEditingPlayer(p: PlayerRecord) {
+    setEditingPlayerId(p.id);
+    setEditName(p.full_name);
+    setEditBadge(p.badge_number ?? '');
+    setEditZone(p.zone ?? '');
+  }
+
+  async function handleSavePlayerIdentity(playerId: string) {
+    if (!isRegisseur || !editName.trim()) return;
+
+    await supabase
+      .from('players')
+      .update({
+        full_name: editName.trim(),
+        badge_number: editBadge.trim() || null,
+        zone: editZone.trim() || null,
+      })
+      .eq('id', playerId);
+
+    setEditingPlayerId(null);
+    await loadGameState();
+  }
+
+  async function handleDeletePlayerInRegie(playerId: string) {
+    if (!isRegisseur) return;
+    await supabase.from('players').delete().eq('id', playerId);
     await loadGameState();
   }
 
@@ -468,9 +583,6 @@ function LiveRegieContent() {
     }
   }
 
-  /**
-   * Calcul prévisionnel du résumé de la nuit (visible uniquement par le Régisseur avant révélation)
-   */
   function computeNightSummary(turnNumber: number) {
     const turnEvents = eventsLog.filter((e) => e.turn_number === turnNumber && !e.is_cancelled);
 
@@ -506,9 +618,6 @@ function LiveRegieContent() {
     };
   }
 
-  /**
-   * Validation officielle par le Régisseur : enregistre les morts, infecte les convertis, révèle au village et teste la victoire
-   */
   async function handleCommitMorningDeaths() {
     if (!game || !isRegisseur || processingTransition) return;
     setProcessingTransition(true);
@@ -535,7 +644,6 @@ function LiveRegieContent() {
         return p;
       });
 
-      // 1. Appliquer les décès en base
       for (const victimId of uniqueVictimIds) {
         await supabase
           .from('players')
@@ -547,7 +655,6 @@ function LiveRegieContent() {
           .eq('id', victimId);
       }
 
-      // 2. Appliquer les infections (Infect Père des Loups)
       for (const infectedId of convertedIds) {
         await supabase
           .from('players')
@@ -557,7 +664,6 @@ function LiveRegieContent() {
           .eq('id', infectedId);
       }
 
-      // 3. Tracer la publication officielle des morts de la nuit
       const { data: commitEvent } = await supabase
         .from('game_events_log')
         .insert({
@@ -572,10 +678,8 @@ function LiveRegieContent() {
 
       const nextEvents = commitEvent ? [commitEvent as EventLogRecord, ...eventsLog] : eventsLog;
 
-      // 4. Vérifier si ces morts déclenchent immédiatement la fin de partie
       const gameEnded = await evaluateVictoryConditions(game, updatedPlayers, roles, nextEvents);
 
-      // 5. Si la partie continue, passer en Phase Jour
       if (!gameEnded) {
         await supabase.from('games').update({ status: 'day' }).eq('id', game.id);
       }
@@ -586,9 +690,6 @@ function LiveRegieContent() {
     }
   }
 
-  /**
-   * Validation du Vote du Village (par le Régisseur ou un MJ Terrain) + vérification victoire automatique
-   */
   async function handleConfirmDayVote() {
     if (!game || !voteTargetId || submittingVote) return;
     setSubmittingVote(true);
@@ -626,7 +727,6 @@ function LiveRegieContent() {
 
       setVoteTargetId('');
 
-      // Vérification automatique de fin de partie (ex: dernier Loup éliminé ou Ange éliminé T1)
       await evaluateVictoryConditions(game, updatedPlayers, roles, nextEvents, {
         executedPlayerId: executedId,
         turnNumber: game.turn_number,
@@ -809,7 +909,7 @@ function LiveRegieContent() {
               2. VUE RÉGISSEUR & MJ TERRAIN
              =================================================================== */
           <>
-            {/* MACHINE À ÉTATS & CHRONOS MAÎTRES (RÉGISSEUR UNIQUEMENT) */}
+            {/* MACHINE À ÉTATS & CHRONOS MAÎTRES (RÉGISSEUR / CO-RÉGISSEUR UNIQUEMENT) */}
             {isRegisseur && (
               <section className="bg-[#18181B] border border-[#27272A] rounded-3xl p-4 sm:p-5 space-y-3 shadow-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -908,7 +1008,7 @@ function LiveRegieContent() {
                   </button>
                 </div>
 
-                {/* Sous-navigation réservée au Régisseur */}
+                {/* Sous-navigation réservée au Régisseur / Co-Régisseur */}
                 <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-[#27272A]">
                   <button
                     type="button"
@@ -926,7 +1026,7 @@ function LiveRegieContent() {
                       regisseurTab === 'team' ? 'bg-rose-600 text-white' : 'bg-[#09090B] text-[#A1A1AA]'
                     }`}
                   >
-                    Équipe & Joueurs
+                    Équipe & Joueurs ({players.length})
                   </button>
                   <button
                     type="button"
@@ -1023,47 +1123,208 @@ function LiveRegieContent() {
               </section>
             ) : isRegisseur && regisseurTab === 'team' ? (
               /* ===============================================================
-                  ONGLET RÉGISSEUR : GESTION ÉQUIPE & JOUEURS
+                  ONGLET RÉGISSEUR / CO-RÉGISSEUR : ÉQUIPE & ÉDITION DIRECTE DES JOUEURS
                  =============================================================== */
               <section className="space-y-5">
                 <TeamInvitesPanel gameId={game.id} isRegisseur={isRegisseur} />
 
+                {/* Ajout rapide d'un joueur en pleine partie */}
+                <div className="bg-[#18181B] border border-[#27272A] rounded-3xl p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-sm font-bold uppercase tracking-wider flex items-center gap-2">
+                      <UserPlus className="w-4 h-4 text-rose-500" />
+                      Ajouter un Joueur en Direct
+                    </h2>
+                    <button
+                      type="button"
+                      onClick={() => setIsCompoModalOpen(true)}
+                      className="px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Shuffle className="w-3.5 h-3.5" /> Composition & Tirage Auto
+                    </button>
+                  </div>
+
+                  <form onSubmit={handleAddPlayerInRegie} className="grid grid-cols-1 sm:grid-cols-5 gap-2.5">
+                    <input
+                      type="text"
+                      placeholder="N° Dossard"
+                      value={newPlayerBadge}
+                      onChange={(e) => setNewPlayerBadge(e.target.value)}
+                      className="h-11 px-3 rounded-xl bg-[#09090B] border border-[#27272A] text-xs font-mono"
+                    />
+                    <input
+                      type="text"
+                      required
+                      placeholder="Nom & Prénom *"
+                      value={newPlayerName}
+                      onChange={(e) => setNewPlayerName(e.target.value)}
+                      className="h-11 px-3 rounded-xl bg-[#09090B] border border-[#27272A] text-xs"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Zone / Quartier"
+                      value={newPlayerZone}
+                      onChange={(e) => setNewPlayerZone(e.target.value)}
+                      className="h-11 px-3 rounded-xl bg-[#09090B] border border-[#27272A] text-xs"
+                    />
+                    <select
+                      value={newPlayerRoleId}
+                      onChange={(e) => setNewPlayerRoleId(e.target.value)}
+                      className="h-11 px-3 rounded-xl bg-[#09090B] border border-[#27272A] text-xs"
+                    >
+                      {roles.map((r) => (
+                        <option key={r.id} value={r.id}>
+                          {r.name} ({r.camp})
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="submit"
+                      disabled={addingPlayer}
+                      className="btn-tactical rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold cursor-pointer"
+                    >
+                      {addingPlayer ? 'Ajout...' : '+ Ajouter'}
+                    </button>
+                  </form>
+                </div>
+
+                {/* Liste éditable des joueurs */}
                 <div className="bg-[#18181B] border border-[#27272A] rounded-3xl p-5 space-y-4">
                   <h2 className="text-sm font-bold uppercase tracking-wider">
-                    Tous les Joueurs de la Session ({players.length})
+                    Gestion & Modification des Joueurs ({players.length})
                   </h2>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
                     {players.map((p) => {
-                      const roleObj = roles.find((r) => r.id === p.role_id);
+                      const isEditing = editingPlayerId === p.id;
                       return (
                         <div
                           key={p.id}
-                          className={`p-3.5 rounded-2xl border text-xs space-y-1 ${
+                          className={`p-4 rounded-2xl border text-xs space-y-3 ${
                             p.is_alive
                               ? 'bg-[#09090B] border-[#27272A]'
-                              : 'bg-[#09090B] border-rose-500/30 opacity-65'
+                              : 'bg-[#09090B] border-rose-500/40 opacity-80'
                           }`}
                         >
-                          <div className="flex items-center justify-between">
-                            <span className="font-bold text-sm">
-                              {p.badge_number && (
-                                <strong className="font-mono text-rose-500 mr-1">#{p.badge_number}</strong>
-                              )}
-                              {p.full_name}
-                            </span>
-                            <span className={p.is_alive ? 'text-emerald-400 font-semibold' : 'text-rose-500'}>
+                          {isEditing ? (
+                            <div className="space-y-2">
+                              <div className="grid grid-cols-3 gap-1.5">
+                                <input
+                                  type="text"
+                                  placeholder="Dossard"
+                                  value={editBadge}
+                                  onChange={(e) => setEditBadge(e.target.value)}
+                                  className="h-9 px-2 rounded-lg bg-[#18181B] border border-[#27272A] text-xs font-mono"
+                                />
+                                <input
+                                  type="text"
+                                  placeholder="Nom complet"
+                                  value={editName}
+                                  onChange={(e) => setEditName(e.target.value)}
+                                  className="col-span-2 h-9 px-2 rounded-lg bg-[#18181B] border border-[#27272A] text-xs"
+                                />
+                              </div>
+                              <input
+                                type="text"
+                                placeholder="Zone / Campement"
+                                value={editZone}
+                                onChange={(e) => setEditZone(e.target.value)}
+                                className="w-full h-9 px-2 rounded-lg bg-[#18181B] border border-[#27272A] text-xs"
+                              />
+                              <div className="flex justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingPlayerId(null)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-[#27272A] text-xs flex items-center gap-1 cursor-pointer"
+                                >
+                                  <X className="w-3.5 h-3.5" /> Annuler
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSavePlayerIdentity(p.id)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Check className="w-3.5 h-3.5" /> Enregistrer
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <p className="font-bold text-sm truncate">
+                                  {p.badge_number && (
+                                    <strong className="font-mono text-rose-500 mr-1">#{p.badge_number}</strong>
+                                  )}
+                                  {p.full_name}
+                                </p>
+                                <p className="text-[11px] text-[#A1A1AA]">
+                                  Camp : <strong className="text-amber-500">{p.current_camp}</strong>
+                                  {p.zone ? ` • Zone : ${p.zone}` : ''}
+                                </p>
+                              </div>
+
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => startEditingPlayer(p)}
+                                  className="p-1.5 rounded-lg bg-[#27272A] hover:text-amber-500 cursor-pointer"
+                                  title="Modifier nom / dossard / zone"
+                                >
+                                  <Edit3 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeletePlayerInRegie(p.id)}
+                                  className="p-1.5 rounded-lg bg-[#27272A] hover:text-rose-500 cursor-pointer"
+                                  title="Supprimer ce joueur"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* Sélecteur direct de rôle + Bascule Vivant / Mort */}
+                          <div className="pt-2 border-t border-[#27272A] flex items-center gap-2">
+                            <select
+                              value={p.role_id ?? ''}
+                              onChange={(e) => handleQuickRoleUpdate(p.id, e.target.value)}
+                              className="flex-1 h-9 px-2 rounded-lg bg-[#18181B] border border-[#27272A] text-xs font-medium"
+                            >
+                              {roles.map((r) => (
+                                <option key={r.id} value={r.id}>
+                                  {r.name} ({r.camp})
+                                </option>
+                              ))}
+                            </select>
+
+                            <button
+                              type="button"
+                              onClick={() => handleTogglePlayerAlive(p)}
+                              className={`h-9 px-2.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer shrink-0 ${
+                                p.is_alive
+                                  ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
+                                  : 'bg-rose-500/15 text-rose-500 border border-rose-500/30'
+                              }`}
+                              title="Cliquer pour basculer Vivant / Éliminé"
+                            >
+                              {p.is_alive ? <Heart className="w-3.5 h-3.5" /> : <Skull className="w-3.5 h-3.5" />}
                               {p.is_alive ? 'Vivant' : `Mort T${p.death_turn ?? '?'}`}
-                            </span>
+                            </button>
                           </div>
-                          <p className="text-amber-500 font-semibold">
-                            {roleObj?.name ?? 'Rôle non attribué'} • {p.current_camp}
-                          </p>
-                          {p.zone && <p className="text-[#A1A1AA]">Zone : {p.zone}</p>}
                         </div>
                       );
                     })}
                   </div>
                 </div>
+
+                <CompositionBuilderModal
+                  isOpen={isCompoModalOpen}
+                  onClose={() => setIsCompoModalOpen(false)}
+                  gameId={game.id}
+                  players={players}
+                  roles={roles}
+                  onDistributionSuccess={loadGameState}
+                />
               </section>
             ) : isRegisseur && regisseurTab === 'journal' ? (
               /* ===============================================================
@@ -1106,7 +1367,6 @@ function LiveRegieContent() {
                   3. INTERFACE GUIDÉE PAR PHASE (POUR MJ TERRAIN & RÉGIE LIVE)
                  =============================================================== */
               <>
-                {/* PHASE SETUP : ATTENTE DE LANCEMENT */}
                 {game.status === 'setup' && (
                   <section className="bg-[#18181B] border border-[#27272A] rounded-3xl p-6 text-center space-y-3">
                     <h2 className="text-lg font-bold">Préparation de la partie en cours</h2>
@@ -1118,7 +1378,6 @@ function LiveRegieContent() {
                   </section>
                 )}
 
-                {/* PHASE NUIT : UNIQUEMENT RÉVEIL DES RÔLES & ACTIONS NOCTURNES */}
                 {game.status === 'night' && (
                   <section className="space-y-4">
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1353,7 +1612,6 @@ function LiveRegieContent() {
                   </section>
                 )}
 
-                {/* PHASE RÉSOLUTION MATIN : RÉSUMÉ SECRET POUR RÉGISSEUR + ATTENTE POUR MJ TERRAIN */}
                 {game.status === 'resolution' && (
                   <section className="space-y-4">
                     {!isRegisseur ? (
@@ -1376,7 +1634,6 @@ function LiveRegieContent() {
                           </div>
                         </div>
 
-                        {/* Détail chronologique des actions de la nuit */}
                         <div className="space-y-2">
                           <h3 className="text-xs font-bold uppercase text-[#A1A1AA]">
                             Actions enregistrées cette nuit ({nightSummary.turnEvents.length}) :
@@ -1402,7 +1659,6 @@ function LiveRegieContent() {
                           )}
                         </div>
 
-                        {/* Verdict calculé (Morts effectifs & Infections) */}
                         <div className="p-4 rounded-2xl bg-rose-500/15 border border-rose-500/30 space-y-2">
                           <p className="text-xs font-bold uppercase text-rose-500 flex items-center gap-1.5">
                             <AlertTriangle className="w-4 h-4" />
@@ -1457,7 +1713,6 @@ function LiveRegieContent() {
                   </section>
                 )}
 
-                {/* PHASE JOUR & VOTE : SCRUTIN DU VILLAGE & SURVIVANTS */}
                 {(game.status === 'day' || game.status === 'vote') && (
                   <section className="space-y-5">
                     <div className="bg-[#18181B] border border-[#27272A] rounded-3xl p-5 space-y-4">
@@ -1496,7 +1751,6 @@ function LiveRegieContent() {
                       </button>
                     </div>
 
-                    {/* Liste des joueurs pour le suivi terrain */}
                     <div className="bg-[#18181B] border border-[#27272A] rounded-3xl p-5 space-y-3">
                       <h3 className="text-xs font-bold uppercase tracking-wider text-[#A1A1AA]">
                         État des Joueurs ({players.filter((p) => p.is_alive).length} vivants / {players.length})
