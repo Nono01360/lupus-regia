@@ -1,5 +1,6 @@
 'use client';
 
+import { DayVotePanel } from '@/components/game/DayVotePanel';
 import { useEffect, useState, useCallback, Suspense } from 'react';
 import { useRouter, useParams } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
@@ -538,6 +539,15 @@ function LiveRegieContent() {
           </section>
         ) : (
           <>
+          {game.status === 'vote' && (
+            <DayVotePanel
+                game={game}
+                players={players}
+                roles={roles}
+                isRegisseur={isRegisseur}
+                onVoteApplied={refreshAllData}
+            />
+            )}
             {/* Navigation Tactile Multi-MJ */}
             <nav className="grid grid-cols-4 gap-2 bg-[#18181B] p-1.5 rounded-2xl border border-[#27272A]">
               <button
