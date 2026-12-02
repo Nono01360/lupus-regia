@@ -24,7 +24,7 @@ export function ThemeToggle() {
       type="button"
       onClick={toggleTheme}
       title={theme === 'light' ? 'Passer en Mode Nuit Tactique' : 'Passer en Mode Clair Chaleureux'}
-      className="fixed bottom-4 left-4 z-40 h-11 px-3.5 rounded-full bg-[#18181B] border border-[#27272A] shadow-lg flex items-center gap-2 text-xs font-semibold cursor-pointer hover:scale-105 transition"
+      className="fixed bottom-20 sm:bottom-5 left-4 z-40 h-11 px-3.5 rounded-full bg-[#18181B] border border-[#27272A] shadow-lg flex items-center gap-2 text-xs font-semibold cursor-pointer hover:scale-105 transition"
     >
       {theme === 'light' ? (
         <>

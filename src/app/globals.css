@@ -27,54 +27,101 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 
-/* Surfaces & bordures en mode clair */
-[data-theme="light"] .bg-\[\#09090B\] {
+/* =========================================================
+   HARMONISATION COMPLÈTE DU MODE CLAIR CHALEUREUX
+   ========================================================= */
+[data-theme="light"] .bg-\[\#09090B\],
+[data-theme="light"] .bg-\[\#09090B\]\/60,
+[data-theme="light"] .bg-\[\#09090B\]\/80,
+[data-theme="light"] .bg-\[\#09090B\]\/90 {
   background-color: var(--bg-main) !important;
 }
-[data-theme="light"] .bg-\[\#18181B\] {
+
+[data-theme="light"] .bg-\[\#18181B\],
+[data-theme="light"] .bg-\[\#18181B\]\/95,
+[data-theme="light"] .bg-\[\#121215\],
+[data-theme="light"] .bg-zinc-900,
+[data-theme="light"] .bg-zinc-950 {
   background-color: var(--bg-surface) !important;
-  box-shadow: 0 4px 16px -2px rgba(28, 25, 23, 0.06);
+  box-shadow: 0 2px 12px -2px rgba(28, 25, 23, 0.06);
 }
-[data-theme="light"] .bg-\[\#27272A\] {
+
+[data-theme="light"] .bg-\[\#27272A\],
+[data-theme="light"] .bg-zinc-800 {
   background-color: var(--bg-elevated) !important;
+  color: var(--text-primary) !important;
+  border: 1px solid var(--border-subtle) !important;
 }
-[data-theme="light"] .border-\[\#27272A\] {
+
+/* Dégradés (bannière Post-Mortem, cartes spéciales) */
+[data-theme="light"] .via-\[\#18181B\] {
+  --tw-gradient-via: #FFFBF5 !important;
+}
+
+[data-theme="light"] .border-\[\#27272A\],
+[data-theme="light"] .border-zinc-800 {
   border-color: var(--border-subtle) !important;
 }
 
-/* Hiérarchie typographique lisible en mode clair */
+/* Typographie lisible à fort contraste */
 [data-theme="light"] .text-\[\#FAFAFA\],
-[data-theme="light"] .text-white {
+[data-theme="light"] .text-white,
+[data-theme="light"] .text-zinc-100,
+[data-theme="light"] .text-zinc-200 {
   color: var(--text-primary) !important;
 }
+
 [data-theme="light"] .text-\[\#A1A1AA\],
 [data-theme="light"] .text-zinc-300,
-[data-theme="light"] .text-zinc-400 {
+[data-theme="light"] .text-zinc-400,
+[data-theme="light"] .text-zinc-500 {
   color: var(--text-muted) !important;
 }
 
-/* Correction des couleurs ambre/jaune, émeraude et rose pâles sur fond clair */
+/* Badges & Textes sémantiques contrastés sur fond clair */
 [data-theme="light"] .text-amber-200,
 [data-theme="light"] .text-amber-300,
 [data-theme="light"] .text-amber-400,
 [data-theme="light"] .text-amber-500 {
-  color: #92400E !important; /* Ambre brun profond (contraste > 7:1) */
+  color: #92400E !important;
 }
+[data-theme="light"] .text-emerald-200,
 [data-theme="light"] .text-emerald-300,
 [data-theme="light"] .text-emerald-400 {
-  color: #065F46 !important; /* Vert forêt profond */
+  color: #065F46 !important;
 }
 [data-theme="light"] .text-rose-200,
 [data-theme="light"] .text-rose-300,
-[data-theme="light"] .text-rose-400 {
-  color: #9F1239 !important; /* Cramoisi soutenu */
+[data-theme="light"] .text-rose-400,
+[data-theme="light"] .text-rose-500 {
+  color: #9F1239 !important;
 }
+[data-theme="light"] .text-indigo-200,
 [data-theme="light"] .text-indigo-300,
 [data-theme="light"] .text-indigo-400 {
   color: #3730A3 !important;
 }
 
-/* Préserver le texte blanc/noir contrasté sur les boutons pleins */
+/* Fonds de badges pastel lumineux en mode clair */
+[data-theme="light"] .bg-rose-500\/15,
+[data-theme="light"] .bg-rose-500\/20,
+[data-theme="light"] .bg-rose-600\/20 {
+  background-color: #FFE4E6 !important;
+}
+[data-theme="light"] .bg-emerald-500\/15,
+[data-theme="light"] .bg-emerald-500\/20 {
+  background-color: #D1FAE5 !important;
+}
+[data-theme="light"] .bg-amber-500\/15,
+[data-theme="light"] .bg-amber-500\/20 {
+  background-color: #FEF3C7 !important;
+}
+[data-theme="light"] .bg-indigo-500\/15,
+[data-theme="light"] .bg-indigo-500\/20 {
+  background-color: #E0E7FF !important;
+}
+
+/* Boutons d'action principaux (texte toujours blanc/noir net) */
 [data-theme="light"] .bg-rose-600,
 [data-theme="light"] .bg-emerald-600,
 [data-theme="light"] .bg-indigo-600 {
@@ -85,6 +132,6 @@ body {
 }
 
 .btn-tactical {
-  min-height: 48px;
+  min-height: 46px;
   touch-action: manipulation;
 }

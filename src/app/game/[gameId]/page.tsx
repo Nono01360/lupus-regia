@@ -416,54 +416,51 @@ function LiveRegieContent() {
   return (
     <div className="min-h-screen bg-[#09090B] text-[#FAFAFA] pb-24">
       {/* Barre de télémétrie Live-Ops */}
-      <header className="sticky top-0 z-30 bg-[#09090B]/95 backdrop-blur border-b border-[#27272A] px-4 py-3">
-        <div className="max-w-6xl mx-auto flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
+      <header className="sticky top-0 z-30 bg-[#18181B]/95 backdrop-blur-md border-b border-[#27272A] px-3 sm:px-6 py-3">
+        <div className="max-w-6xl mx-auto flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
             <button
+              type="button"
               onClick={() => router.push('/dashboard')}
-              className="p-2 rounded-xl bg-[#18181B] border border-[#27272A] hover:bg-zinc-800 cursor-pointer"
+              className="p-2.5 rounded-xl bg-[#27272A] hover:opacity-80 shrink-0 cursor-pointer"
+              title="Retour au Dashboard"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="font-bold text-base">{game.title}</h1>
-                <span className="px-2 py-0.5 rounded text-xs font-mono uppercase bg-rose-600/20 text-rose-400 border border-rose-500/40">
-                  {game.status} • Tour {game.turn_number}
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h1 className="font-bold text-sm sm:text-base truncate">{game.title}</h1>
+                <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold uppercase bg-rose-500/20 text-rose-500 border border-rose-500/30">
+                  {game.status} • T{game.turn_number}
                 </span>
               </div>
-              <p className="text-xs text-[#A1A1AA]">
-                Poste : <span className="text-white font-medium">{gmIdentity?.displayName ?? 'Régisseur'}</span> (
-                {gmIdentity?.gmRole ?? 'regisseur'}) • {onlineGms.length} MJ en ligne
+              <p className="text-[11px] text-[#A1A1AA] truncate">
+                Code : {game.join_code} • {isRegisseur ? 'Régisseur Principal' : 'MJ Terrain'}
               </p>
             </div>
           </div>
 
-          {/* Chronomètre maître + Indicateur réseau */}
-          <div className="flex items-center gap-2.5">
-            {secondsLeft !== null && (
-              <div className="px-3.5 py-2 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-300 font-mono font-bold text-sm flex items-center gap-2">
-                <Timer className="w-4 h-4 animate-pulse" />
+          <div className="flex items-center gap-2 shrink-0">
+            {secondsLeft !== null && secondsLeft > 0 && (
+              <span className="px-2.5 py-1.5 rounded-xl bg-amber-500/20 border border-amber-500/40 font-mono font-bold text-xs text-amber-500">
                 {Math.floor(secondsLeft / 60)}:{String(secondsLeft % 60).padStart(2, '0')}
-              </div>
+              </span>
             )}
-
-            <div
-              className={`px-3 py-2 rounded-xl border text-xs font-medium flex items-center gap-1.5 ${
+            <span
+              className={`px-2.5 py-1.5 rounded-xl text-[11px] font-semibold flex items-center gap-1.5 border ${
                 isOnline
-                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
-                  : 'bg-rose-500/15 border-rose-500/40 text-rose-300'
+                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-400'
+                  : 'bg-amber-500/15 border-amber-500/30 text-amber-400'
               }`}
             >
               {isOnline ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-              {isOnline ? 'En ligne' : 'Hors-ligne'}
-              {pendingOutboxCount > 0 && ` (${pendingOutboxCount} en attente)`}
-            </div>
+              <span className="hidden sm:inline">{isOnline ? 'En ligne' : 'Hors-ligne'}</span>
+            </span>
           </div>
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto p-4 space-y-6">
+      <main className="max-w-6xl mx-auto p-4 space-y-6 pb-24 sm:pb-8">
         {/* Pupitre Régisseur Principal : Machine à États & Chronomètres Maîtres */}
         {isRegisseur && !isZeroSpoiler && (
           <section className="bg-[#18181B] border border-[#27272A] rounded-2xl p-4 space-y-3">
@@ -496,32 +493,61 @@ function LiveRegieContent() {
 
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
               <button
+                type="button"
                 onClick={() => handlePhaseTransition('night')}
-                className="btn-tactical rounded-xl bg-indigo-600/20 border border-indigo-500/40 hover:bg-indigo-600/30 text-indigo-300 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                className={`btn-tactical rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                  game.status === 'night'
+                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                    : 'bg-indigo-600/15 border-indigo-500/40 hover:bg-indigo-600/25 text-indigo-400'
+                }`}
               >
                 <Moon className="w-4 h-4" /> Nuit Suivante
               </button>
+
               <button
+                type="button"
                 onClick={() => handlePhaseTransition('resolution')}
-                className="btn-tactical rounded-xl bg-amber-600/20 border border-amber-500/40 hover:bg-amber-600/30 text-amber-300 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                className={`btn-tactical rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                  game.status === 'resolution'
+                    ? 'bg-amber-500 text-stone-950 border-amber-500 font-bold shadow-sm'
+                    : 'bg-amber-500/15 border-amber-500/40 hover:bg-amber-500/25 text-amber-400'
+                }`}
               >
                 <Sparkles className="w-4 h-4" /> Résolution Matin
               </button>
+
               <button
+                type="button"
                 onClick={() => handlePhaseTransition('day')}
-                className="btn-tactical rounded-xl bg-emerald-600/20 border border-emerald-500/40 hover:bg-emerald-600/30 text-emerald-300 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                className={`btn-tactical rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                  game.status === 'day'
+                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                    : 'bg-emerald-600/15 border-emerald-500/40 hover:bg-emerald-600/25 text-emerald-400'
+                }`}
               >
                 <Sun className="w-4 h-4" /> Phase Jour
               </button>
+
               <button
+                type="button"
                 onClick={() => handlePhaseTransition('vote')}
-                className="btn-tactical rounded-xl bg-rose-600/20 border border-rose-500/40 hover:bg-rose-600/30 text-rose-300 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                className={`btn-tactical rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                  game.status === 'vote'
+                    ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
+                    : 'bg-rose-600/15 border-rose-500/40 hover:bg-rose-600/25 text-rose-400'
+                }`}
               >
                 <Vote className="w-4 h-4" /> Ouvrir Vote
               </button>
+
               <button
+                type="button"
                 onClick={() => handlePhaseTransition('finished')}
-                className="btn-tactical rounded-xl bg-zinc-800 border border-zinc-700 hover:bg-zinc-700 text-zinc-300 text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                className={`col-span-2 sm:col-span-1 btn-tactical rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                  game.status === 'finished'
+                    ? 'bg-stone-700 text-white border-stone-700 shadow-sm'
+                    : 'bg-[#27272A] border-[#27272A] hover:border-rose-400 text-[#A1A1AA]'
+                }`}
               >
                 Fin de Partie
               </button>
@@ -573,7 +599,7 @@ function LiveRegieContent() {
             />
             )}
             {/* Navigation Tactile Multi-MJ */}
-            <nav className="grid grid-cols-4 gap-2 bg-[#18181B] p-1.5 rounded-2xl border border-[#27272A]">
+            <nav className="fixed bottom-0 inset-x-0 z-30 sm:static grid grid-cols-4 gap-1.5 bg-[#18181B]/95 backdrop-blur-md p-2 sm:p-1.5 border-t sm:border border-[#27272A] sm:rounded-2xl shadow-lg">
               <button
                 onClick={() => setActiveTab('night')}
                 className={`btn-tactical rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${

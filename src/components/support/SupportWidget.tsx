@@ -200,7 +200,7 @@ export function SupportWidget() {
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className="fixed bottom-4 right-4 z-40 h-12 px-4 rounded-full bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs shadow-xl flex items-center gap-2 cursor-pointer hover:scale-105 transition"
+        className="fixed bottom-20 sm:bottom-5 right-4 z-40 h-12 px-4 rounded-full bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs shadow-xl flex items-center gap-2 cursor-pointer hover:scale-105 transition"
       >
         <LifeBuoy className="w-4 h-4" />
         <span>Support & Chat</span>
