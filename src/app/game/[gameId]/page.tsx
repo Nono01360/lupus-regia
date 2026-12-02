@@ -1,49 +1,87 @@
 'use client';
 
-import { TeamInvitesPanel } from '@/components/game/TeamInvitesPanel';
-import { PostMortemBoard } from '@/components/game/PostMortemBoard';
-import { DayVotePanel } from '@/components/game/DayVotePanel';
-import { useEffect, useState, useCallback, Suspense } from 'react';
-import { useRouter, useParams } from 'next/navigation';
+import { Suspense, useEffect, useState, useCallback } from 'react';
+import { useParams, useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
-import { offlineDb } from '@/lib/offline/db';
-import { resolveNightTurn, type NightEventRecord, type ResolutionOutput } from '@/lib/engine/night-resolver';
-import type { GameRecord, GameStatus, GmRole, PlayerRecord, RoleCatalogItem } from '@/types/database';
+import { TeamInvitesPanel } from '@/components/game/TeamInvitesPanel';
 import {
+  ArrowLeft,
+  Wifi,
+  WifiOff,
   Moon,
   Sun,
-  Vote,
   Sparkles,
+  Vote,
   Users,
+  ScrollText,
   Lock,
   Unlock,
   CheckCircle2,
-  RotateCcw,
-  Timer,
-  Wifi,
-  WifiOff,
-  Radio,
-  ShieldAlert,
-  Volume2,
   Skull,
-  Tag,
-  ArrowLeft,
+  Heart,
+  Trophy,
+  Download,
+  ShieldCheck,
+  Loader2,
+  Clock,
+  Volume2,
 } from 'lucide-react';
-import { SlideToConfirm } from '@/components/ui/SlideToConfirm';
 
-interface LocalGmIdentity {
-  gmId: string;
-  displayName: string;
-  gmRole: GmRole;
-  assignedZone: string | null;
+interface GameData {
+  id: string;
+  owner_id: string;
+  title: string;
+  join_code: string;
+  status: 'setup' | 'night' | 'resolution' | 'day' | 'vote' | 'finished';
+  turn_number: number;
+  timer_ends_at: string | null;
+  winner_camp: string | null;
+  winner_reason: string | null;
 }
 
-interface NightLock {
-  game_id: string;
+interface RoleAbility {
+  type: string;
+  target_count: number;
+  allow_self?: boolean;
+  params?: {
+    target_camp_restriction?: string;
+    [key: string]: unknown;
+  };
+}
+
+interface RoleCatalogItem {
+  id: string;
+  name: string;
+  camp: string;
+  wake_priority: number;
+  mj_guide: string;
+  abilities: RoleAbility[];
+}
+
+interface PlayerRecord {
+  id: string;
+  full_name: string;
+  badge_number: string | null;
+  zone: string | null;
+  role_id: string | null;
+  current_camp: string;
+  is_alive: boolean;
+  death_turn: number | null;
+  death_reason: string | null;
+}
+
+interface EventLogRecord {
+  id: string;
   turn_number: number;
+  event_type: string;
+  target_player_ids: string[];
+  is_cancelled: boolean;
+  created_at: string;
+}
+
+interface RoleLockRecord {
   role_id: string;
-  locked_by_gm_id: string;
-  expires_at: string;
+  locked_by_name: string;
 }
 
 const ABILITY_LABELS_FR: Record<string, string> = {
@@ -62,361 +100,344 @@ const ABILITY_LABELS_FR: Record<string, string> = {
 
 function LiveRegieContent() {
   const params = useParams<{ gameId: string }>();
-  const gameId = params.gameId;
+  const gameId = params?.gameId;
   const router = useRouter();
   const supabase = createClient();
 
-  const [gmIdentity, setGmIdentity] = useState<LocalGmIdentity | null>(null);
-  const [game, setGame] = useState<GameRecord | null>(null);
-  const [players, setPlayers] = useState<PlayerRecord[]>([]);
+  const [game, setGame] = useState<GameData | null>(null);
   const [roles, setRoles] = useState<RoleCatalogItem[]>([]);
-  const [locks, setLocks] = useState<NightLock[]>([]);
-  const [eventsLog, setEventsLog] = useState<(NightEventRecord & { pre_event_snapshot: PlayerRecord[]; created_at: string })[]>([]);
-  const [onlineGms, setOnlineGms] = useState<string[]>([]);
-  const [isOnline, setIsOnline] = useState<boolean>(true);
-  const [pendingOutboxCount, setPendingOutboxCount] = useState<number>(0);
+  const [players, setPlayers] = useState<PlayerRecord[]>([]);
+  const [eventsLog, setEventsLog] = useState<EventLogRecord[]>([]);
+  const [roleLocks, setRoleLocks] = useState<RoleLockRecord[]>([]);
 
-  // Onglets de navigation terrain
-  const [activeTab, setActiveTab] = useState<'night' | 'players' | 'resolution' | 'history'>('night');
-  const [zoneFilter, setZoneFilter] = useState<string>('ALL');
+  const [isRegisseur, setIsRegisseur] = useState(false);
+  const [gmRoleType, setGmRoleType] = useState<'regisseur' | 'mj_terrain' | 'regie_son'>('regisseur');
+  const [gmDisplayName, setGmDisplayName] = useState('Régisseur');
+  const [gmAssignedZone, setGmAssignedZone] = useState<string | null>(null);
+  const [filterByMyZone, setFilterByMyZone] = useState(false);
 
-  // Action nocturne en cours par le MJ courant
+  const [activeTab, setActiveTab] = useState<'night' | 'morning' | 'players' | 'journal'>('night');
+  const [isOnline, setIsOnline] = useState(true);
+  const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  // États action nocturne
   const [activeRoleForAction, setActiveRoleForAction] = useState<RoleCatalogItem | null>(null);
-  const [selectedAbilityType, setSelectedAbilityType] = useState<string>('KILL');
+  const [selectedAbilityType, setSelectedAbilityType] = useState<string>('');
   const [selectedTargetIds, setSelectedTargetIds] = useState<string[]>([]);
   const [submittingAction, setSubmittingAction] = useState(false);
 
-  // Résolution du matin
-  const [resolutionPreview, setResolutionPreview] = useState<ResolutionOutput | null>(null);
-  const [applyingResolution, setApplyingResolution] = useState(false);
+  // États vote diurne
+  const [voteTargetId, setVoteTargetId] = useState<string>('');
+  const [submittingVote, setSubmittingVote] = useState(false);
 
-  // Chronomètre synchronisé
-  const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
+  const isNonSpoilSound = gmRoleType === 'regie_son';
 
-  // Chargement initial + Cache Dexie Offline
-  const refreshAllData = useCallback(async () => {
-    const [{ data: gData }, { data: pData }, { data: rData }, { data: lData }, { data: eData }] = await Promise.all([
-      supabase.from('games').select('*').eq('id', gameId).single(),
-      supabase.from('players').select('*').eq('game_id', gameId).order('badge_number', { ascending: true }),
-      supabase.from('roles_catalog').select('*').eq('is_archived', false).order('wake_priority', { ascending: true }),
-      supabase.from('night_action_locks').select('*').eq('game_id', gameId),
-      supabase.from('game_events_log').select('*').eq('game_id', gameId).order('created_at', { ascending: false }),
-    ]);
+  const loadGameState = useCallback(async () => {
+    if (!gameId) return;
 
-    if (gData) {
-      setGame(gData as GameRecord);
-      await offlineDb.games.put(gData as GameRecord);
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
+
+    const [{ data: gameRow }, { data: rolesRows }, { data: playersRows }, { data: eventsRows }] =
+      await Promise.all([
+        supabase.from('games').select('*').eq('id', gameId).single(),
+        supabase.from('roles_catalog').select('*').order('wake_priority', { ascending: true }),
+        supabase.from('players').select('*').eq('game_id', gameId).order('full_name', { ascending: true }),
+        supabase
+          .from('game_events_log')
+          .select('*')
+          .eq('game_id', gameId)
+          .order('created_at', { ascending: false }),
+      ]);
+
+    if (gameRow) {
+      const typedGame = gameRow as GameData;
+      setGame(typedGame);
+
+      // Déterminer le rôle du MJ connecté (propriétaire, table game_gms ou stockage local du lien)
+      let resolvedRole: 'regisseur' | 'mj_terrain' | 'regie_son' = 'mj_terrain';
+      let resolvedName = 'MJ Terrain';
+      let resolvedZone: string | null = null;
+
+      if (user && typedGame.owner_id === user.id) {
+        resolvedRole = 'regisseur';
+        resolvedName = 'Régisseur Principal';
+      } else {
+        const savedLocal = localStorage.getItem(`lupus_gm_${gameId}`);
+        if (savedLocal) {
+          try {
+            const parsed = JSON.parse(savedLocal);
+            if (parsed.roleType) resolvedRole = parsed.roleType;
+            if (parsed.displayName) resolvedName = parsed.displayName;
+            if (parsed.assignedZone) resolvedZone = parsed.assignedZone;
+          } catch {}
+        }
+
+        if (user) {
+          const { data: gmRow } = await supabase
+            .from('game_gms')
+            .select('display_name, role_type, assigned_zone')
+            .eq('game_id', gameId)
+            .eq('user_id', user.id)
+            .maybeSingle();
+
+          if (gmRow) {
+            if (gmRow.role_type) resolvedRole = gmRow.role_type as 'regisseur' | 'mj_terrain' | 'regie_son';
+            if (gmRow.display_name) resolvedName = gmRow.display_name;
+            if (gmRow.assigned_zone) resolvedZone = gmRow.assigned_zone;
+          }
+        }
+      }
+
+      setGmRoleType(resolvedRole);
+      setIsRegisseur(resolvedRole === 'regisseur');
+      setGmDisplayName(resolvedName);
+      setGmAssignedZone(resolvedZone);
     }
-    if (pData) {
-      setPlayers(pData as PlayerRecord[]);
-      await offlineDb.players.bulkPut(pData as PlayerRecord[]);
-    }
-    if (rData) {
-      setRoles(rData as RoleCatalogItem[]);
-      await offlineDb.roles.bulkPut(rData as RoleCatalogItem[]);
-    }
-    if (lData) setLocks(lData as NightLock[]);
-    if (eData) setEventsLog(eData);
+
+    if (rolesRows) setRoles(rolesRows as RoleCatalogItem[]);
+    if (playersRows) setPlayers(playersRows as PlayerRecord[]);
+    if (eventsRows) setEventsLog(eventsRows as EventLogRecord[]);
+    setLoading(false);
   }, [gameId, supabase]);
 
-  // Synchronisation de la file Outbox hors-ligne dès le retour du réseau
-  const flushOutbox = useCallback(async () => {
-    const pending = await offlineDb.outbox.where('game_id').equals(gameId).toArray();
-    setPendingOutboxCount(pending.length);
-    if (!navigator.onLine || pending.length === 0) return;
-
-    for (const item of pending) {
-      try {
-        if (item.table_name === 'game_events_log' && item.operation === 'INSERT') {
-          await supabase.from('game_events_log').insert(item.payload);
-        } else if (item.table_name === 'players' && item.operation === 'UPDATE') {
-          const { id, ...rest } = item.payload;
-          await supabase.from('players').update(rest).eq('id', id);
-        }
-        if (item.id) await offlineDb.outbox.delete(item.id);
-      } catch {
-        // Conservé en file d'attente pour la prochaine tentative
-      }
-    }
-    const remaining = await offlineDb.outbox.where('game_id').equals(gameId).count();
-    setPendingOutboxCount(remaining);
-    await refreshAllData();
-  }, [gameId, refreshAllData, supabase]);
-
   useEffect(() => {
-    const stored = localStorage.getItem(`lupus_gm_${gameId}`);
-    if (stored) {
-      const parsed = JSON.parse(stored) as LocalGmIdentity;
-      setGmIdentity(parsed);
-      if (parsed.gmRole === 'regie_son') {
-        setActiveTab('resolution');
-      }
-    }
+    loadGameState();
+  }, [loadGameState]);
 
-    refreshAllData();
-
-    const handleOnline = () => {
-      setIsOnline(true);
-      flushOutbox();
-    };
-    const handleOffline = () => setIsOnline(false);
-
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
-    setIsOnline(navigator.onLine);
-
-    // Abonnement Supabase Realtime (Postgres Changes + Presence MJ)
-    const channel = supabase
-      .channel(`regie_live_${gameId}`, {
-        config: { presence: { key: stored ? JSON.parse(stored).displayName : 'MJ' } },
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'games', filter: `id=eq.${gameId}` }, (payload) => {
-        if (payload.new) setGame(payload.new as GameRecord);
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'players', filter: `game_id=eq.${gameId}` }, () => {
-        refreshAllData();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'night_action_locks', filter: `game_id=eq.${gameId}` }, () => {
-        refreshAllData();
-      })
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'game_events_log', filter: `game_id=eq.${gameId}` }, () => {
-        refreshAllData();
-      })
-      .on('presence', { event: 'sync' }, () => {
-        const presenceState = channel.presenceState();
-        setOnlineGms(Object.keys(presenceState));
-      })
-      .subscribe(async (status) => {
-        if (status === 'SUBSCRIBED') {
-          await channel.track({ online_at: new Date().toISOString() });
-        }
-      });
-
+  // Suivi réseau en ligne / hors-ligne
+  useEffect(() => {
+    const updateOnline = () => setIsOnline(navigator.onLine);
+    updateOnline();
+    window.addEventListener('online', updateOnline);
+    window.addEventListener('offline', updateOnline);
     return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
-      supabase.removeChannel(channel);
+      window.removeEventListener('online', updateOnline);
+      window.removeEventListener('offline', updateOnline);
     };
-  }, [flushOutbox, gameId, refreshAllData, supabase]);
+  }, []);
 
-  // Décompte du chronomètre maître synchronisé
+  // Décompte du Chrono Maître
   useEffect(() => {
     if (!game?.timer_ends_at) {
       setSecondsLeft(null);
       return;
     }
-    const interval = setInterval(() => {
+
+    const tick = () => {
       const diff = Math.max(0, Math.floor((new Date(game.timer_ends_at!).getTime() - Date.now()) / 1000));
       setSecondsLeft(diff);
-    }, 500);
+    };
+
+    tick();
+    const interval = setInterval(tick, 1000);
     return () => clearInterval(interval);
   }, [game?.timer_ends_at]);
 
-  // Transition Machine à États (Régisseur Principal)
-  async function handlePhaseTransition(nextStatus: GameStatus) {
-    if (!game) return;
-    const nextTurn = nextStatus === 'night' && game.status !== 'night' ? game.turn_number + 1 : game.turn_number;
+  // Abonnement Supabase Realtime sur la partie
+  useEffect(() => {
+    if (!gameId) return;
 
-    await supabase
-      .from('games')
-      .update({
-        status: nextStatus,
-        turn_number: nextTurn,
-        finished_at: nextStatus === 'finished' ? new Date().toISOString() : null,
+    const channel = supabase
+      .channel(`live_game_${gameId}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'games', filter: `id=eq.${gameId}` }, () => {
+        loadGameState();
       })
-      .eq('id', gameId);
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'players', filter: `game_id=eq.${gameId}` }, () => {
+        loadGameState();
+      })
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'game_events_log', filter: `game_id=eq.${gameId}` },
+        () => {
+          loadGameState();
+        }
+      )
+      .subscribe();
 
-    if (nextStatus === 'resolution') {
-      setActiveTab('resolution');
-      const output = resolveNightTurn(
-        players,
-        roles,
-        eventsLog,
-        game.turn_number,
-        Boolean(game.settings?.reveal_role_on_death),
-        game.global_modifiers ?? {}
-      );
-      setResolutionPreview(output);
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [gameId, loadGameState, supabase]);
+
+  async function handlePhaseTransition(nextStatus: GameData['status']) {
+    if (!game || !isRegisseur) return;
+    const nextTurn = nextStatus === 'night' && game.status !== 'setup' ? game.turn_number + 1 : game.turn_number;
+
+    const updates: Partial<GameData> = {
+      status: nextStatus,
+      turn_number: nextTurn,
+    };
+
+    if (nextStatus === 'finished' && !game.winner_camp) {
+      const aliveWolves = players.filter((p) => p.is_alive && p.current_camp === 'Loups-Garous').length;
+      updates.winner_camp = aliveWolves === 0 ? 'Village' : 'Loups-Garous';
+      updates.winner_reason =
+        aliveWolves === 0
+          ? 'Tous les Loups-Garous et menaces nocturnes ont été éliminés.'
+          : 'Les Loups-Garous ont pris le contrôle du village.';
     }
+
+    await supabase.from('games').update(updates).eq('id', game.id);
+    if (nextStatus === 'resolution') setActiveTab('morning');
+    if (nextStatus === 'night') setActiveTab('night');
+    await loadGameState();
   }
 
-  // Lancer / Réinitialiser le chronomètre maître (Broadcast via Postgres)
-  async function handleStartTimer(durationSeconds: number | null) {
-    const endsAt = durationSeconds ? new Date(Date.now() + durationSeconds * 1000).toISOString() : null;
-    await supabase.from('games').update({ timer_ends_at: endsAt }).eq('id', gameId);
+  async function handleStartTimer(minutes: number | null) {
+    if (!game || !isRegisseur) return;
+    const timerEndsAt = minutes ? new Date(Date.now() + minutes * 60_000).toISOString() : null;
+    await supabase.from('games').update({ timer_ends_at: timerEndsAt }).eq('id', game.id);
+    await loadGameState();
   }
 
-  // Prise en charge exclusive d'un rôle la nuit (Verrouillage optimiste TTL 5 min)
-  async function handleClaimRoleLock(role: RoleCatalogItem) {
-    if (!game || !gmIdentity) return;
-    const expiresAt = new Date(Date.now() + 5 * 60 * 1000).toISOString();
-
-    const { error } = await supabase.from('night_action_locks').upsert({
-      game_id: gameId,
-      turn_number: game.turn_number,
-      role_id: role.id,
-      locked_by_gm_id: gmIdentity.gmId,
-      expires_at: expiresAt,
-    });
-
-    if (!error) {
-      setActiveRoleForAction(role);
-      setSelectedAbilityType(role.abilities[0]?.type ?? 'CUSTOM_NARRATIVE');
-      setSelectedTargetIds([]);
-    }
+  function handleAcquireRoleLock(role: RoleCatalogItem) {
+    setRoleLocks((prev) => [...prev.filter((l) => l.role_id !== role.id), { role_id: role.id, locked_by_name: gmDisplayName }]);
+    setActiveRoleForAction(role);
+    setSelectedAbilityType(role.abilities[0]?.type ?? 'CUSTOM_NARRATIVE');
+    setSelectedTargetIds([]);
   }
 
-  async function handleReleaseRoleLock(roleId: string) {
-    if (!game) return;
-    await supabase
-      .from('night_action_locks')
-      .delete()
-      .eq('game_id', gameId)
-      .eq('turn_number', game.turn_number)
-      .eq('role_id', roleId);
+  function handleReleaseRoleLock(roleId: string) {
+    setRoleLocks((prev) => prev.filter((l) => l.role_id !== roleId));
     setActiveRoleForAction(null);
+    setSelectedTargetIds([]);
   }
 
-  // Enregistrement d'une action nocturne avec Snapshot pré-événement (et fallback Outbox hors-ligne)
   async function handleSubmitNightAction() {
     if (!game || !activeRoleForAction) return;
     setSubmittingAction(true);
 
-    const actor = players.find((p) => p.is_alive && p.role_id === activeRoleForAction.id);
-    const ability = activeRoleForAction.abilities.find((a) => a.type === selectedAbilityType);
-
-    const eventPayload = {
-      game_id: gameId,
-      turn_number: game.turn_number,
-      phase: game.status,
-      gm_id: gmIdentity?.gmId ?? null,
-      actor_player_id: actor?.id ?? null,
-      target_player_ids: selectedTargetIds,
-      event_type: selectedAbilityType,
-      action_payload: ability?.params ?? {},
-      pre_event_snapshot: players,
-    };
-
     try {
-      if (navigator.onLine) {
-        const { error } = await supabase.from('game_events_log').insert(eventPayload);
-        if (error) throw error;
-      } else {
-        await offlineDb.outbox.add({
-          mutation_uuid: crypto.randomUUID(),
-          game_id: gameId,
-          table_name: 'game_events_log',
-          operation: 'INSERT',
-          payload: eventPayload,
-          created_at: Date.now(),
-          retry_count: 0,
-          status: 'pending',
-        });
-        setPendingOutboxCount((c) => c + 1);
-      }
+      const { error } = await supabase.from('game_events_log').insert({
+        game_id: game.id,
+        turn_number: game.turn_number,
+        event_type: selectedAbilityType,
+        target_player_ids: selectedTargetIds,
+        is_cancelled: false,
+      });
 
-      setActiveRoleForAction(null);
-      setSelectedTargetIds([]);
+      if (error) throw error;
+
+      handleReleaseRoleLock(activeRoleForAction.id);
+      await loadGameState();
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Erreur lors de la validation de l’action.');
+      alert(err instanceof Error ? err.message : 'Erreur lors de l’enregistrement de l’action.');
     } finally {
       setSubmittingAction(false);
     }
   }
 
-  // Application définitive de la Résolution du Matin
-  async function handleApplyMorningResolution() {
-    if (!game || !resolutionPreview) return;
-    setApplyingResolution(true);
+  async function handleApplyMorningDeaths() {
+    if (!game || !isRegisseur) return;
 
-    try {
-      for (const updated of resolutionPreview.updatedPlayers) {
-        await supabase
-          .from('players')
-          .update({
-            is_alive: updated.is_alive,
-            death_reason: updated.death_reason,
-            death_turn: updated.death_turn,
-            current_camp: updated.current_camp,
-            status_tags: updated.status_tags,
-          })
-          .eq('id', updated.id);
-      }
+    const turnEvents = eventsLog.filter((e) => e.turn_number === game.turn_number && !e.is_cancelled);
+    const healedIds = new Set(
+      turnEvents.filter((e) => e.event_type === 'HEAL' || e.event_type === 'PROTECT').flatMap((e) => e.target_player_ids)
+    );
+    const killedIds = turnEvents
+      .filter((e) => e.event_type === 'KILL' || e.event_type === 'ABSOLUTE_KILL')
+      .flatMap((e) => e.target_player_ids)
+      .filter((id) => !healedIds.has(id));
 
-      await supabase
-        .from('games')
-        .update({
-          status: 'day',
-          global_modifiers: resolutionPreview.globalModifiersPatch,
-        })
-        .eq('id', gameId);
-
-      await refreshAllData();
-    } finally {
-      setApplyingResolution(false);
-    }
-  }
-
-  // Time-Travel : Rollback d'un événement en un clic
-  async function handleRollbackEvent(eventId: string, snapshot: PlayerRecord[]) {
-    if (!confirm('Annuler cette action et restaurer l’état exact des joueurs avant cet événement ?')) return;
-
-    await supabase.from('game_events_log').update({ is_cancelled: true }).eq('id', eventId);
-
-    for (const snapPlayer of snapshot) {
+    for (const victimId of killedIds) {
       await supabase
         .from('players')
         .update({
-          is_alive: snapPlayer.is_alive,
-          death_reason: snapPlayer.death_reason,
-          death_turn: snapPlayer.death_turn,
-          current_camp: snapPlayer.current_camp,
-          status_tags: snapPlayer.status_tags,
-          remaining_charges: snapPlayer.remaining_charges,
+          is_alive: false,
+          death_turn: game.turn_number,
+          death_reason: 'Attaque nocturne',
         })
-        .eq('id', snapPlayer.id);
+        .eq('id', victimId);
     }
 
-    await refreshAllData();
+    await handlePhaseTransition('day');
   }
 
-  // Ajout / retrait rapide d'un tag joueur sur le terrain
-  async function handleTogglePlayerTag(player: PlayerRecord, tag: string) {
-    const exists = player.status_tags.includes(tag);
-    const nextTags = exists ? player.status_tags.filter((t) => t !== tag) : [...player.status_tags, tag];
+  async function handleConfirmDayVote() {
+    if (!game || !voteTargetId) return;
+    setSubmittingVote(true);
 
-    await supabase.from('players').update({ status_tags: nextTags }).eq('id', player.id);
-    setPlayers((prev) => prev.map((p) => (p.id === player.id ? { ...p, status_tags: nextTags } : p)));
+    try {
+      await supabase
+        .from('players')
+        .update({
+          is_alive: false,
+          death_turn: game.turn_number,
+          death_reason: 'Vote du Village',
+        })
+        .eq('id', voteTargetId);
+
+      await supabase.from('game_events_log').insert({
+        game_id: game.id,
+        turn_number: game.turn_number,
+        event_type: 'DAY_VOTE_EXECUTION',
+        target_player_ids: [voteTargetId],
+        is_cancelled: false,
+      });
+
+      setVoteTargetId('');
+      await loadGameState();
+    } finally {
+      setSubmittingVote(false);
+    }
   }
 
-  if (!game) {
+  function handleExportPostMortem() {
+    if (!game) return;
+    const lines = [
+      `LUPUS REGIA — BILAN POST-MORTEM`,
+      `Session : ${game.title} (${game.join_code})`,
+      `Vainqueur : ${game.winner_camp ?? 'Non défini'} — ${game.winner_reason ?? ''}`,
+      ``,
+      `--- DISTRIBUTION DES RÔLES ---`,
+      ...players.map((p) => {
+        const roleName = roles.find((r) => r.id === p.role_id)?.name ?? 'Sans rôle';
+        return `- ${p.full_name} : ${roleName} (${p.current_camp}) | ${
+          p.is_alive ? 'Survivant' : `Éliminé Tour ${p.death_turn ?? '?'} (${p.death_reason ?? ''})`
+        }`;
+      }),
+      ``,
+      `--- CHRONOLOGIE ---`,
+      ...eventsLog.map(
+        (ev) =>
+          `[Tour ${ev.turn_number}] ${ABILITY_LABELS_FR[ev.event_type] ?? ev.event_type} -> ${ev.target_player_ids
+            .map((id) => players.find((p) => p.id === id)?.full_name ?? id)
+            .join(', ')}`
+      ),
+    ];
+
+    const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `bilan-${game.join_code.toLowerCase()}.txt`;
+    link.click();
+    URL.revokeObjectURL(url);
+  }
+
+  if (loading || !game) {
     return (
-      <div className="min-h-screen bg-[#09090B] flex items-center justify-center text-sm text-[#A1A1AA]">
-        Connexion à la salle de régie...
-      </div>
+      <main className="min-h-screen flex items-center justify-center">
+        <Loader2 className="w-7 h-7 animate-spin text-rose-600" />
+      </main>
     );
   }
 
-  const isZeroSpoiler = gmIdentity?.gmRole === 'regie_son';
-  const isRegisseur = !gmIdentity || gmIdentity.gmRole === 'regisseur';
+  // Rôles actifs présents dans la partie (triés par ordre de réveil)
+  const activeRolesInGame = roles.filter((r) => players.some((p) => p.is_alive && p.role_id === r.id));
 
-  // Filtrage des rôles actifs présents dans la partie et appelables cette nuit
-  const activeRoleIdsInGame = new Set(players.filter((p) => p.is_alive && p.role_id).map((p) => p.role_id!));
-  const nightQueueRoles = roles.filter((r) => {
-    if (!activeRoleIdsInGame.has(r.id)) return false;
-    if (r.wake_frequency === 'every_night') return true;
-    if (r.wake_frequency === 'first_night' && game.turn_number === 1) return true;
-    if (r.wake_frequency === 'even_nights' && game.turn_number % 2 === 0) return true;
-    if (r.wake_frequency === 'odd_nights' && game.turn_number % 2 === 1) return true;
-    return false;
-  });
-
-  const zones = Array.from(new Set(players.map((p) => p.zone).filter(Boolean))) as string[];
-  const filteredPlayers = zoneFilter === 'ALL' ? players : players.filter((p) => p.zone === zoneFilter);
+  // Filtrage éventuel par la zone du MJ Terrain
+  const visiblePlayers =
+    filterByMyZone && gmAssignedZone
+      ? players.filter((p) => p.zone?.toLowerCase() === gmAssignedZone.toLowerCase())
+      : players;
 
   return (
-    <div className="min-h-screen bg-[#09090B] text-[#FAFAFA] pb-24">
-      {/* Barre de télémétrie Live-Ops */}
+    <div className="min-h-screen flex flex-col">
+      {/* EN-TÊTE ADAPTATIF CLAIR / SOMBRE */}
       <header className="sticky top-0 z-30 bg-[#18181B]/95 backdrop-blur-md border-b border-[#27272A] px-3 sm:px-6 py-3">
         <div className="max-w-6xl mx-auto flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -431,19 +452,25 @@ function LiveRegieContent() {
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h1 className="font-bold text-sm sm:text-base truncate">{game.title}</h1>
-                <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold uppercase bg-rose-500/20 text-rose-500 border border-rose-500/30">
+                <span className="px-2.5 py-0.5 rounded-full text-[11px] font-mono font-bold uppercase bg-rose-500/20 text-rose-500 border border-rose-500/30">
                   {game.status} • T{game.turn_number}
                 </span>
               </div>
               <p className="text-[11px] text-[#A1A1AA] truncate">
-                Code : {game.join_code} • {isRegisseur ? 'Régisseur Principal' : 'MJ Terrain'}
+                {gmDisplayName} •{' '}
+                {gmRoleType === 'regisseur'
+                  ? 'Régisseur'
+                  : gmRoleType === 'regie_son'
+                  ? 'Régie Son (Non-Spoil)'
+                  : `MJ Terrain${gmAssignedZone ? ` (${gmAssignedZone})` : ''}`}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             {secondsLeft !== null && secondsLeft > 0 && (
-              <span className="px-2.5 py-1.5 rounded-xl bg-amber-500/20 border border-amber-500/40 font-mono font-bold text-xs text-amber-500">
+              <span className="px-2.5 py-1.5 rounded-xl bg-amber-500/20 border border-amber-500/40 font-mono font-bold text-xs text-amber-500 flex items-center gap-1">
+                <Clock className="w-3.5 h-3.5" />
                 {Math.floor(secondsLeft / 60)}:{String(secondsLeft % 60).padStart(2, '0')}
               </span>
             )}
@@ -461,572 +488,688 @@ function LiveRegieContent() {
         </div>
       </header>
 
-      <main className="max-w-6xl mx-auto p-4 space-y-6 pb-24 sm:pb-8">
-        <TeamInvitesPanel gameId={game.id} isRegisseur={isRegisseur} />
-        {/* Pupitre Régisseur Principal : Machine à États & Chronomètres Maîtres */}
-        {isRegisseur && !isZeroSpoiler && (
-          <section className="bg-[#18181B] border border-[#27272A] rounded-2xl p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <span className="text-xs font-semibold uppercase tracking-wider text-[#A1A1AA] flex items-center gap-1.5">
-                <Radio className="w-4 h-4 text-rose-500" />
-                Machine à États & Chronos Maîtres
-              </span>
-              <div className="flex flex-wrap gap-1.5">
-                <button
-                  onClick={() => handleStartTimer(180)}
-                  className="px-3 py-1.5 rounded-lg bg-[#09090B] border border-[#27272A] hover:border-amber-400 text-xs font-mono cursor-pointer"
-                >
-                  Chrono 3m
-                </button>
-                <button
-                  onClick={() => handleStartTimer(300)}
-                  className="px-3 py-1.5 rounded-lg bg-[#09090B] border border-[#27272A] hover:border-amber-400 text-xs font-mono cursor-pointer"
-                >
-                  Chrono 5m
-                </button>
-                <button
-                  onClick={() => handleStartTimer(null)}
-                  className="px-3 py-1.5 rounded-lg bg-[#09090B] border border-[#27272A] text-xs text-[#A1A1AA] cursor-pointer"
-                >
-                  Stop Chrono
-                </button>
+      {/* CONTENU PRINCIPAL */}
+      <main className="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-6 py-5 pb-28 sm:pb-10 space-y-5">
+        {/* ===================================================================
+            VUE SPÉCIALE : RÉGIE SON & LUMIÈRE (100 % NON-SPOIL)
+           =================================================================== */}
+        {isNonSpoilSound ? (
+          <section className="space-y-5">
+            <div className="bg-[#18181B] border border-emerald-500/40 rounded-3xl p-6 space-y-4 shadow-lg">
+              <div className="flex items-center justify-between">
+                <span className="px-3 py-1 rounded-full bg-emerald-500/15 text-emerald-400 text-xs font-bold uppercase flex items-center gap-1.5">
+                  <Volume2 className="w-3.5 h-3.5" /> Mode Régie Son • Sans Spoil
+                </span>
+                <span className="font-mono text-xs text-[#A1A1AA]">Tour {game.turn_number}</span>
+              </div>
+
+              <div className="text-center py-8 px-4 rounded-2xl bg-[#09090B] border border-[#27272A] space-y-2">
+                <p className="text-xs uppercase tracking-widest text-[#A1A1AA]">Ambiance & Phase en cours</p>
+                <h2 className="text-2xl sm:text-3xl font-extrabold uppercase text-rose-500">
+                  {game.status === 'night'
+                    ? '🌙 Nuit — Musique d’ambiance nocturne'
+                    : game.status === 'resolution'
+                    ? '🌅 Aube — Réveil du Village'
+                    : game.status === 'day'
+                    ? '☀️ Jour — Débats du Village'
+                    : game.status === 'vote'
+                    ? '⚖️ Scrutin — Tension & Vote'
+                    : game.status === 'finished'
+                    ? '🏆 Partie Terminée'
+                    : '⏳ En attente de lancement'}
+                </h2>
+                {secondsLeft !== null && secondsLeft > 0 && (
+                  <p className="text-4xl font-mono font-bold text-amber-500 pt-2">
+                    {Math.floor(secondsLeft / 60)}:{String(secondsLeft % 60).padStart(2, '0')}
+                  </p>
+                )}
               </div>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-              <button
-                type="button"
-                onClick={() => handlePhaseTransition('night')}
-                className={`btn-tactical rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                  game.status === 'night'
-                    ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
-                    : 'bg-indigo-600/15 border-indigo-500/40 hover:bg-indigo-600/25 text-indigo-400'
-                }`}
-              >
-                <Moon className="w-4 h-4" /> Nuit Suivante
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handlePhaseTransition('resolution')}
-                className={`btn-tactical rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                  game.status === 'resolution'
-                    ? 'bg-amber-500 text-stone-950 border-amber-500 font-bold shadow-sm'
-                    : 'bg-amber-500/15 border-amber-500/40 hover:bg-amber-500/25 text-amber-400'
-                }`}
-              >
-                <Sparkles className="w-4 h-4" /> Résolution Matin
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handlePhaseTransition('day')}
-                className={`btn-tactical rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                  game.status === 'day'
-                    ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
-                    : 'bg-emerald-600/15 border-emerald-500/40 hover:bg-emerald-600/25 text-emerald-400'
-                }`}
-              >
-                <Sun className="w-4 h-4" /> Phase Jour
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handlePhaseTransition('vote')}
-                className={`btn-tactical rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                  game.status === 'vote'
-                    ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
-                    : 'bg-rose-600/15 border-rose-500/40 hover:bg-rose-600/25 text-rose-400'
-                }`}
-              >
-                <Vote className="w-4 h-4" /> Ouvrir Vote
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handlePhaseTransition('finished')}
-                className={`col-span-2 sm:col-span-1 btn-tactical rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
-                  game.status === 'finished'
-                    ? 'bg-stone-700 text-white border-stone-700 shadow-sm'
-                    : 'bg-[#27272A] border-[#27272A] hover:border-rose-400 text-[#A1A1AA]'
-                }`}
-              >
-                Fin de Partie
-              </button>
-            </div>
-          </section>
-        )}
-
-        {/* VUE SPÉCIALE RÉGIE SON : MODE ZÉRO-SPOILER */}
-        {isZeroSpoiler ? (
-          <section className="bg-[#18181B] border border-[#27272A] rounded-2xl p-6 space-y-4">
-            <div className="flex items-center gap-2 text-amber-400">
-              <Volume2 className="w-5 h-5" />
-              <h2 className="text-lg font-bold">Pupitre Régie Son & Ambiance (Mode Zéro-Spoiler)</h2>
-            </div>
-            <p className="text-sm text-[#A1A1AA]">
-              Phase actuelle : <strong className="text-white uppercase">{game.status}</strong> — Tour {game.turn_number}.
-              Aucun rôle secret n’est affiché sur ce terminal.
-            </p>
-            <div className="p-4 rounded-xl bg-[#09090B] border border-[#27272A] space-y-2">
-              <h3 className="text-xs font-semibold uppercase text-[#A1A1AA]">Script Narrateur Public du Matin</h3>
-              {resolutionPreview ? (
-                resolutionPreview.publicNarratorScript.map((line, i) => (
-                  <p key={i} className="text-sm text-white leading-relaxed">
-                    {line}
-                  </p>
-                ))
-              ) : (
-                <p className="text-xs text-[#A1A1AA]">En attente de la résolution du matin par le Régisseur.</p>
-              )}
+            <div className="bg-[#18181B] border border-[#27272A] rounded-3xl p-6 space-y-3">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[#A1A1AA]">
+                État Public du Village ({players.filter((p) => p.is_alive).length} vivants / {players.length})
+              </h3>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {players.map((p) => (
+                  <div
+                    key={p.id}
+                    className={`p-3.5 rounded-2xl border flex items-center justify-between text-xs ${
+                      p.is_alive
+                        ? 'bg-[#09090B] border-emerald-500/30 font-semibold'
+                        : 'bg-[#09090B] border-[#27272A] opacity-60 line-through'
+                    }`}
+                  >
+                    <span>
+                      {p.badge_number && <strong className="font-mono text-rose-500 mr-1.5">#{p.badge_number}</strong>}
+                      {p.full_name}
+                    </span>
+                    <span className={p.is_alive ? 'text-emerald-400' : 'text-rose-500'}>
+                      {p.is_alive ? 'En vie' : `Éliminé (T${p.death_turn ?? '?'})`}
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
           </section>
         ) : (
+          /* ===================================================================
+              VUE RÉGISSEUR & MJ TERRAIN
+             =================================================================== */
           <>
-          {game.status === 'vote' && (
-            <DayVotePanel
-                game={game}
-                players={players}
-                roles={roles}
-                isRegisseur={isRegisseur}
-                onVoteApplied={refreshAllData}
-            />
+            {/* MACHINE À ÉTATS & CHRONOS MAÎTRES (RÉGISSEUR UNIQUEMENT) */}
+            {isRegisseur && (
+              <section className="bg-[#18181B] border border-[#27272A] rounded-3xl p-4 sm:p-5 space-y-3 shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-bold uppercase tracking-wider text-rose-500">
+                    Machine à États & Chronos Maîtres
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleStartTimer(3)}
+                      className="px-2.5 py-1 rounded-lg bg-[#27272A] text-xs font-mono hover:border-amber-500 cursor-pointer"
+                    >
+                      Chrono 3m
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleStartTimer(5)}
+                      className="px-2.5 py-1 rounded-lg bg-[#27272A] text-xs font-mono hover:border-amber-500 cursor-pointer"
+                    >
+                      Chrono 5m
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleStartTimer(null)}
+                      className="px-2.5 py-1 rounded-lg bg-[#27272A] text-xs font-mono text-rose-500 cursor-pointer"
+                    >
+                      Stop
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handlePhaseTransition('night')}
+                    className={`btn-tactical rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                      game.status === 'night'
+                        ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                        : 'bg-indigo-600/15 border-indigo-500/40 hover:bg-indigo-600/25 text-indigo-400'
+                    }`}
+                  >
+                    <Moon className="w-4 h-4" /> Nuit Suivante
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handlePhaseTransition('resolution')}
+                    className={`btn-tactical rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                      game.status === 'resolution'
+                        ? 'bg-amber-500 text-stone-950 border-amber-500 font-bold shadow-sm'
+                        : 'bg-amber-500/15 border-amber-500/40 hover:bg-amber-500/25 text-amber-400'
+                    }`}
+                  >
+                    <Sparkles className="w-4 h-4" /> Résolution Matin
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handlePhaseTransition('day')}
+                    className={`btn-tactical rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                      game.status === 'day'
+                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-sm'
+                        : 'bg-emerald-600/15 border-emerald-500/40 hover:bg-emerald-600/25 text-emerald-400'
+                    }`}
+                  >
+                    <Sun className="w-4 h-4" /> Phase Jour
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handlePhaseTransition('vote')}
+                    className={`btn-tactical rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                      game.status === 'vote'
+                        ? 'bg-rose-600 text-white border-rose-600 shadow-sm'
+                        : 'bg-rose-600/15 border-rose-500/40 hover:bg-rose-600/25 text-rose-400'
+                    }`}
+                  >
+                    <Vote className="w-4 h-4" /> Ouvrir Vote
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handlePhaseTransition('finished')}
+                    className={`col-span-2 sm:col-span-1 btn-tactical rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
+                      game.status === 'finished'
+                        ? 'bg-stone-700 text-white border-stone-700 shadow-sm'
+                        : 'bg-[#27272A] border-[#27272A] hover:border-rose-400 text-[#A1A1AA]'
+                    }`}
+                  >
+                    Fin de Partie
+                  </button>
+                </div>
+              </section>
             )}
+
+            {/* ÉCRAN POST-MORTEM SI PARTIE TERMINÉE */}
             {game.status === 'finished' && (
-            <PostMortemBoard
-                game={game}
-                players={players}
-                roles={roles}
-                eventsLog={eventsLog}
-            />
+              <section className="space-y-5">
+                <div className="bg-gradient-to-r from-amber-500/15 via-[#18181B] to-rose-500/15 border border-amber-500/40 rounded-3xl p-6 space-y-4 shadow-md">
+                  <div className="flex flex-wrap items-center justify-between gap-4">
+                    <div className="flex items-center gap-3">
+                      <div className="w-12 h-12 rounded-2xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-500">
+                        <Trophy className="w-6 h-6" />
+                      </div>
+                      <div>
+                        <span className="text-xs font-bold uppercase tracking-wider text-amber-500">
+                          Partie Terminée • Post-Mortem
+                        </span>
+                        <h2 className="text-xl sm:text-2xl font-bold">Victoire : {game.winner_camp}</h2>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={handleExportPostMortem}
+                      className="btn-tactical px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs flex items-center gap-2 cursor-pointer"
+                    >
+                      <Download className="w-4 h-4" /> Exporter le Bilan (.txt)
+                    </button>
+                  </div>
+
+                  <p className="text-sm text-[#A1A1AA]">{game.winner_reason}</p>
+
+                  <div className="flex items-center gap-2 text-xs text-emerald-400 pt-2 border-t border-[#27272A]">
+                    <ShieldCheck className="w-4 h-4 shrink-0" />
+                    <span>
+                      Conformité RGPD : les photos terrain de cette session seront automatiquement purgées 30 jours après clôture.
+                    </span>
+                  </div>
+                </div>
+
+                <div className="bg-[#18181B] border border-[#27272A] rounded-3xl p-6 space-y-3">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-[#A1A1AA]">
+                    Révélation Complète des Rôles ({players.length} joueurs)
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {players.map((p) => {
+                      const roleObj = roles.find((r) => r.id === p.role_id);
+                      return (
+                        <div
+                          key={p.id}
+                          className={`p-3.5 rounded-2xl border flex items-center justify-between text-xs ${
+                            p.is_alive
+                              ? 'bg-[#09090B] border-emerald-500/30'
+                              : 'bg-[#09090B] border-[#27272A] opacity-75'
+                          }`}
+                        >
+                          <div>
+                            <p className="font-bold text-sm flex items-center gap-1.5">
+                              {p.is_alive ? (
+                                <Heart className="w-3.5 h-3.5 text-emerald-400" />
+                              ) : (
+                                <Skull className="w-3.5 h-3.5 text-rose-500" />
+                              )}
+                              {p.full_name}
+                            </p>
+                            <p className="text-amber-500 font-semibold mt-0.5">
+                              {roleObj?.name ?? 'Non attribué'} • Camp : {p.current_camp}
+                            </p>
+                            {!p.is_alive && (
+                              <p className="text-[11px] text-[#A1A1AA]">
+                                Éliminé Tour {p.death_turn ?? '?'} ({p.death_reason ?? 'Action'})
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </section>
             )}
-            {/* Navigation Tactile Multi-MJ */}
+
+            {/* NAVIGATION TACTILE (FIXE EN BAS SUR MOBILE, EN HAUT SUR DESKTOP) */}
             <nav className="fixed bottom-0 inset-x-0 z-30 sm:static grid grid-cols-4 gap-1.5 bg-[#18181B]/95 backdrop-blur-md p-2 sm:p-1.5 border-t sm:border border-[#27272A] sm:rounded-2xl shadow-lg">
               <button
+                type="button"
                 onClick={() => setActiveTab('night')}
-                className={`btn-tactical rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
-                  activeTab === 'night' ? 'bg-rose-600 text-white' : 'text-[#A1A1AA] hover:text-white'
+                className={`btn-tactical rounded-xl text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 cursor-pointer ${
+                  activeTab === 'night' ? 'bg-rose-600 text-white' : 'text-[#A1A1AA]'
                 }`}
               >
-                <Moon className="w-4 h-4" /> Appels Nuit
+                <Moon className="w-4 h-4" />
+                <span>Nuit</span>
               </button>
+
               <button
+                type="button"
+                onClick={() => setActiveTab('morning')}
+                className={`btn-tactical rounded-xl text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 cursor-pointer ${
+                  activeTab === 'morning' ? 'bg-rose-600 text-white' : 'text-[#A1A1AA]'
+                }`}
+              >
+                <Sun className="w-4 h-4" />
+                <span>Matin & Vote</span>
+              </button>
+
+              <button
+                type="button"
                 onClick={() => setActiveTab('players')}
-                className={`btn-tactical rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
-                  activeTab === 'players' ? 'bg-rose-600 text-white' : 'text-[#A1A1AA] hover:text-white'
+                className={`btn-tactical rounded-xl text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 cursor-pointer ${
+                  activeTab === 'players' ? 'bg-rose-600 text-white' : 'text-[#A1A1AA]'
                 }`}
               >
-                <Users className="w-4 h-4" /> Joueurs ({players.filter((p) => p.is_alive).length}/{players.length})
+                <Users className="w-4 h-4" />
+                <span>Joueurs & Équipe</span>
               </button>
+
               <button
-                onClick={() => {
-                  setActiveTab('resolution');
-                  setResolutionPreview(
-                    resolveNightTurn(
-                      players,
-                      roles,
-                      eventsLog,
-                      game.turn_number,
-                      Boolean(game.settings?.reveal_role_on_death),
-                      game.global_modifiers ?? {}
-                    )
-                  );
-                }}
-                className={`btn-tactical rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
-                  activeTab === 'resolution' ? 'bg-rose-600 text-white' : 'text-[#A1A1AA] hover:text-white'
+                type="button"
+                onClick={() => setActiveTab('journal')}
+                className={`btn-tactical rounded-xl text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 cursor-pointer ${
+                  activeTab === 'journal' ? 'bg-rose-600 text-white' : 'text-[#A1A1AA]'
                 }`}
               >
-                <Sparkles className="w-4 h-4" /> Résolution
-              </button>
-              <button
-                onClick={() => setActiveTab('history')}
-                className={`btn-tactical rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer ${
-                  activeTab === 'history' ? 'bg-rose-600 text-white' : 'text-[#A1A1AA] hover:text-white'
-                }`}
-              >
-                <RotateCcw className="w-4 h-4" /> Audit / Rollback
+                <ScrollText className="w-4 h-4" />
+                <span>Journal</span>
               </button>
             </nav>
 
-            {/* ONGLET 1 : FILE D'APPEL NOCTURNE & VERROUILLAGE MULTI-MJ */}
+            {/* ===============================================================
+                ONGLET 1 : ORDRE DE RÉVEIL NOCTURNE & ACTIONS FILTRÉES
+               =============================================================== */}
             {activeTab === 'night' && (
               <section className="space-y-4">
-                {game.global_modifiers?.village_powers_disabled && (
-                  <div className="p-4 rounded-2xl bg-rose-950/60 border border-rose-500/50 text-xs text-rose-200 flex items-center gap-2">
-                    <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0" />
-                    ALERTE RÈGLES : L’Ancien a été éliminé par le Village. Les pouvoirs spéciaux du Village sont désactivés !
-                  </div>
-                )}
+                {activeRoleForAction &&
+                  (() => {
+                    const currentAbility =
+                      activeRoleForAction.abilities.find((a) => a.type === selectedAbilityType) ??
+                      activeRoleForAction.abilities[0];
+                    const maxTargets = currentAbility?.target_count ?? 1;
+                    const actor = players.find((p) => p.is_alive && p.role_id === activeRoleForAction.id);
 
-                {/* Modale de saisie d'action nocturne */}
-                {activeRoleForAction && (() => {
-                  const currentAbility =
-                    activeRoleForAction.abilities.find((a) => a.type === selectedAbilityType) ??
-                    activeRoleForAction.abilities[0];
-                  const maxTargets = currentAbility?.target_count ?? 1;
-                  const actor = players.find((p) => p.is_alive && p.role_id === activeRoleForAction.id);
+                    const wolfEventsThisTurn = eventsLog.filter(
+                      (e) => e.turn_number === game.turn_number && !e.is_cancelled && e.event_type === 'KILL'
+                    );
+                    const wolfVictimIds = new Set(wolfEventsThisTurn.flatMap((e) => e.target_player_ids));
 
-                  // Identifier la victime actuelle des Loups sur ce tour (pour Sorcière HEAL et Infect Père)
-                  const wolfEventsThisTurn = eventsLog.filter(
-                    (e) => e.turn_number === game.turn_number && !e.is_cancelled && e.event_type === 'KILL'
-                  );
-                  const wolfVictimIds = new Set(wolfEventsThisTurn.flatMap((e) => e.target_player_ids));
+                    const eligiblePlayers = players.filter((p) => {
+                      if (!p.is_alive) return false;
+                      if (currentAbility?.allow_self === false && actor && p.id === actor.id) return false;
 
-                  // Filtrer uniquement les joueurs éligibles à cette action
-                  const eligiblePlayers = players.filter((p) => {
-                    if (!p.is_alive) return false;
-                    if (currentAbility?.allow_self === false && actor && p.id === actor.id) return false;
+                      if (selectedAbilityType === 'HEAL' || selectedAbilityType === 'CONVERT_CAMP') {
+                        return wolfVictimIds.has(p.id);
+                      }
+                      if (currentAbility?.params?.target_camp_restriction === 'Loups-Garous') {
+                        return p.current_camp === 'Loups-Garous';
+                      }
+                      if (
+                        selectedAbilityType === 'KILL' &&
+                        activeRoleForAction.camp === 'Loups-Garous' &&
+                        !currentAbility?.params?.target_camp_restriction
+                      ) {
+                        return p.current_camp !== 'Loups-Garous';
+                      }
+                      return true;
+                    });
 
-                    if (selectedAbilityType === 'HEAL' || selectedAbilityType === 'CONVERT_CAMP') {
-                      return wolfVictimIds.has(p.id);
-                    }
-                    if (currentAbility?.params?.target_camp_restriction === 'Loups-Garous') {
-                      return p.current_camp === 'Loups-Garous';
-                    }
-                    if (selectedAbilityType === 'KILL' && activeRoleForAction.camp === 'Loups-Garous' && !currentAbility?.params?.target_camp_restriction) {
-                      return p.current_camp !== 'Loups-Garous';
-                    }
-                    return true;
-                  });
+                    const inspectedTargets = eligiblePlayers.filter((p) => selectedTargetIds.includes(p.id));
+                    const foxFoundWolf = inspectedTargets.some((p) => p.current_camp === 'Loups-Garous');
 
-                  // Révélation instantanée Voyante (INSPECT_ROLE) & Renard (INSPECT_CAMP)
-                  const inspectedTargets = eligiblePlayers.filter((p) => selectedTargetIds.includes(p.id));
-                  const foxFoundWolf = inspectedTargets.some((p) => p.current_camp === 'Loups-Garous');
-
-                  return (
-                    <div className="bg-[#18181B] border-2 border-rose-500 rounded-2xl p-5 space-y-4 shadow-2xl">
-                      <div className="flex items-center justify-between">
-                        <div>
-                          <span className="text-xs font-mono text-rose-400 uppercase">
-                            Priorité {activeRoleForAction.wake_priority} • {activeRoleForAction.camp}
-                          </span>
-                          <h3 className="text-lg font-bold">{activeRoleForAction.name}</h3>
-                        </div>
-                        <button
-                          onClick={() => handleReleaseRoleLock(activeRoleForAction.id)}
-                          className="px-3 py-1.5 rounded-lg bg-[#27272A] text-xs flex items-center gap-1 cursor-pointer"
-                        >
-                          <Unlock className="w-3.5 h-3.5" /> Libérer
-                        </button>
-                      </div>
-
-                      <p className="text-xs text-amber-700 dark:text-amber-200 bg-amber-500/15 border border-amber-500/30 p-3 rounded-xl">
-                        <strong>Guide MJ :</strong> {activeRoleForAction.mj_guide}
-                      </p>
-
-                      {activeRoleForAction.abilities.length > 0 && (
-                        <div>
-                          <label className="block text-xs uppercase text-[#A1A1AA] mb-1.5">Action à effectuer</label>
-                          <select
-                            value={selectedAbilityType}
-                            onChange={(e) => {
-                              setSelectedAbilityType(e.target.value);
-                              setSelectedTargetIds([]);
-                            }}
-                            className="w-full h-12 px-3 rounded-xl bg-[#09090B] border border-[#27272A] text-sm font-medium"
+                    return (
+                      <div className="bg-[#18181B] border-2 border-rose-500 rounded-3xl p-5 space-y-4 shadow-xl">
+                        <div className="flex items-center justify-between">
+                          <div>
+                            <span className="text-xs font-mono text-rose-500 uppercase">
+                              Priorité {activeRoleForAction.wake_priority} • {activeRoleForAction.camp}
+                            </span>
+                            <h3 className="text-lg font-bold">{activeRoleForAction.name}</h3>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleReleaseRoleLock(activeRoleForAction.id)}
+                            className="px-3 py-1.5 rounded-xl bg-[#27272A] text-xs flex items-center gap-1 cursor-pointer"
                           >
-                            {activeRoleForAction.abilities.map((ab, idx) => (
-                              <option key={idx} value={ab.type}>
-                                {ABILITY_LABELS_FR[ab.type] ?? ab.type} (Max : {ab.target_count} cible{ab.target_count > 1 ? 's' : ''})
-                              </option>
-                            ))}
-                          </select>
+                            <Unlock className="w-3.5 h-3.5" /> Libérer
+                          </button>
                         </div>
-                      )}
 
-                      {/* Encart de révélation immédiate pour la Voyante */}
-                      {selectedAbilityType === 'INSPECT_ROLE' && inspectedTargets.length > 0 && (
-                        <div className="p-4 rounded-xl bg-indigo-500/15 border border-indigo-500/40 space-y-1">
-                          <p className="text-xs uppercase font-bold text-indigo-400">Vision de la Voyante (À montrer au joueur) :</p>
-                          {inspectedTargets.map((target) => {
-                            const targetRole = roles.find((r) => r.id === target.role_id);
-                            return (
-                              <p key={target.id} className="text-base font-bold">
-                                {target.full_name} est : <span className="text-rose-500">{targetRole?.name ?? 'Inconnu'}</span> ({target.current_camp})
-                              </p>
-                            );
-                          })}
-                        </div>
-                      )}
+                        <p className="text-xs text-amber-400 bg-amber-500/15 border border-amber-500/30 p-3.5 rounded-2xl">
+                          <strong>Guide MJ :</strong> {activeRoleForAction.mj_guide}
+                        </p>
 
-                      {/* Encart de révélation immédiate pour le Renard */}
-                      {selectedAbilityType === 'INSPECT_CAMP' && inspectedTargets.length > 0 && (
-                        <div className="p-4 rounded-xl bg-amber-500/15 border border-amber-500/40 space-y-1">
-                          <p className="text-xs uppercase font-bold text-amber-500">Flair du Renard ({inspectedTargets.length}/{maxTargets} sélectionnés) :</p>
-                          <p className="text-sm font-bold">
-                            {foxFoundWolf
-                              ? 'OUI — Au moins un Loup-Garou se cache dans ce groupe (Le Renard conserve son pouvoir).'
-                              : 'NON — Aucun Loup-Garou dans ce groupe (Le Renard perd son pouvoir).'}
-                          </p>
-                        </div>
-                      )}
+                        {activeRoleForAction.abilities.length > 0 && (
+                          <div>
+                            <label className="block text-xs uppercase text-[#A1A1AA] mb-1.5">Action à effectuer</label>
+                            <select
+                              value={selectedAbilityType}
+                              onChange={(e) => {
+                                setSelectedAbilityType(e.target.value);
+                                setSelectedTargetIds([]);
+                              }}
+                              className="w-full h-12 px-3 rounded-xl bg-[#09090B] border border-[#27272A] text-sm font-medium"
+                            >
+                              {activeRoleForAction.abilities.map((ab, idx) => (
+                                <option key={idx} value={ab.type}>
+                                  {ABILITY_LABELS_FR[ab.type] ?? ab.type} (Max : {ab.target_count} cible
+                                  {ab.target_count > 1 ? 's' : ''})
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        )}
 
-                      <div>
-                        <label className="block text-xs uppercase text-[#A1A1AA] mb-2">
-                          Joueurs éligibles ({selectedTargetIds.length} / {maxTargets} max)
-                        </label>
-
-                        {eligiblePlayers.length === 0 ? (
-                          <p className="text-xs text-[#A1A1AA] p-3 rounded-xl bg-[#09090B] border border-[#27272A]">
-                            Aucune cible éligible pour cette action actuellement (ex: aucune victime des Loups à sauver).
-                          </p>
-                        ) : (
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-1">
-                            {eligiblePlayers.map((p) => {
-                              const isSelected = selectedTargetIds.includes(p.id);
-                              const limitReached = !isSelected && selectedTargetIds.length >= maxTargets;
-
+                        {selectedAbilityType === 'INSPECT_ROLE' && inspectedTargets.length > 0 && (
+                          <div className="p-4 rounded-2xl bg-indigo-500/15 border border-indigo-500/40 space-y-1">
+                            <p className="text-xs uppercase font-bold text-indigo-400">
+                              Vision de la Voyante (À montrer au joueur) :
+                            </p>
+                            {inspectedTargets.map((target) => {
+                              const targetRole = roles.find((r) => r.id === target.role_id);
                               return (
-                                <button
-                                  key={p.id}
-                                  type="button"
-                                  disabled={limitReached}
-                                  onClick={() =>
-                                    setSelectedTargetIds((prev) =>
-                                      prev.includes(p.id)
-                                        ? prev.filter((id) => id !== p.id)
-                                        : prev.length < maxTargets
-                                        ? [...prev, p.id]
-                                        : prev
-                                    )
-                                  }
-                                  className={`p-3 rounded-xl border text-left text-xs flex items-center justify-between transition ${
-                                    isSelected
-                                      ? 'bg-rose-600/20 border-rose-500 font-semibold cursor-pointer'
-                                      : limitReached
-                                      ? 'bg-[#09090B] border-[#27272A] opacity-40 cursor-not-allowed'
-                                      : 'bg-[#09090B] border-[#27272A] hover:border-rose-400 cursor-pointer'
-                                  }`}
-                                >
-                                  <span>
-                                    {p.badge_number && <strong className="font-mono text-rose-500 mr-1">#{p.badge_number}</strong>}
-                                    {p.full_name} {p.zone && `(${p.zone})`}
-                                  </span>
-                                  {isSelected && <CheckCircle2 className="w-4 h-4 text-rose-500" />}
-                                </button>
+                                <p key={target.id} className="text-base font-bold">
+                                  {target.full_name} est :{' '}
+                                  <span className="text-rose-500">{targetRole?.name ?? 'Inconnu'}</span> ({target.current_camp})
+                                </p>
                               );
                             })}
                           </div>
                         )}
-                      </div>
 
-                      <button
-                        type="button"
-                        disabled={submittingAction || (maxTargets > 0 && selectedTargetIds.length === 0)}
-                        onClick={handleSubmitNightAction}
-                        className="btn-tactical w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 font-semibold text-sm text-white cursor-pointer"
-                      >
-                        {submittingAction ? 'Enregistrement...' : 'Valider l’Action Nocturne'}
-                      </button>
-                    </div>
-                  );
-                })()}
-
-                {/* Liste chronologique des rôles à appeler */}
-                <div className="space-y-2.5">
-                  {nightQueueRoles.map((role) => {
-                    const currentLock = locks.find((l) => l.turn_number === game.turn_number && l.role_id === role.id);
-                    const isLockedByOther = currentLock && currentLock.locked_by_gm_id !== gmIdentity?.gmId;
-                    const alreadyDone = eventsLog.some(
-                      (e) =>
-                        e.turn_number === game.turn_number &&
-                        !e.is_cancelled &&
-                        players.find((p) => p.id === e.actor_player_id)?.role_id === role.id
-                    );
-
-                    return (
-                      <div
-                        key={role.id}
-                        className="bg-[#18181B] border border-[#27272A] rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3"
-                      >
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="px-2 py-0.5 rounded bg-[#09090B] border border-[#27272A] text-xs font-mono text-[#A1A1AA]">
-                              #{role.wake_priority}
-                            </span>
-                            <h3 className="font-semibold text-sm">{role.name}</h3>
-                            <span className="text-xs text-[#A1A1AA]">({role.camp})</span>
-                            {alreadyDone && (
-                              <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 text-xs">
-                                Validé
-                              </span>
-                            )}
-                          </div>
-                          <p className="text-xs text-[#A1A1AA] mt-1 line-clamp-1">{role.mj_guide}</p>
-                        </div>
-
-                        <button
-                          type="button"
-                          disabled={Boolean(isLockedByOther)}
-                          onClick={() => handleClaimRoleLock(role)}
-                          className={`btn-tactical px-4 rounded-xl text-xs font-semibold flex items-center gap-2 cursor-pointer ${
-                            isLockedByOther
-                              ? 'bg-zinc-800 text-zinc-500 cursor-not-allowed'
-                              : 'bg-rose-600 hover:bg-rose-500 text-white'
-                          }`}
-                        >
-                          <Lock className="w-3.5 h-3.5" />
-                          {isLockedByOther ? 'Pris en charge par un autre MJ' : 'Prendre en charge'}
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-            )}
-
-            {/* ONGLET 2 : BASE JOUEURS TERRAIN & TAG ENGINE */}
-            {activeTab === 'players' && (
-              <section className="space-y-4">
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    onClick={() => setZoneFilter('ALL')}
-                    className={`px-3 py-1.5 rounded-lg text-xs cursor-pointer ${
-                      zoneFilter === 'ALL' ? 'bg-rose-600 text-white' : 'bg-[#18181B] text-[#A1A1AA]'
-                    }`}
-                  >
-                    Toutes les zones
-                  </button>
-                  {zones.map((z) => (
-                    <button
-                      key={z}
-                      onClick={() => setZoneFilter(z)}
-                      className={`px-3 py-1.5 rounded-lg text-xs cursor-pointer ${
-                        zoneFilter === z ? 'bg-rose-600 text-white' : 'bg-[#18181B] text-[#A1A1AA]'
-                      }`}
-                    >
-                      {z}
-                    </button>
-                  ))}
-                </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {filteredPlayers.map((player) => {
-                    const role = roles.find((r) => r.id === player.role_id);
-                    return (
-                      <div
-                        key={player.id}
-                        className={`bg-[#18181B] border rounded-2xl p-4 space-y-3 ${
-                          player.is_alive ? 'border-[#27272A]' : 'border-rose-900/50 opacity-60'
-                        }`}
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <h3 className="font-semibold text-sm flex items-center gap-1.5">
-                              {!player.is_alive && <Skull className="w-4 h-4 text-rose-500" />}
-                              {player.badge_number && <span className="font-mono text-rose-400">#{player.badge_number}</span>}
-                              {player.full_name}
-                            </h3>
-                            <p className="text-xs text-amber-300">
-                              {role?.name ?? 'Sans rôle'} • Camp : {player.current_camp}
+                        {selectedAbilityType === 'INSPECT_CAMP' && inspectedTargets.length > 0 && (
+                          <div className="p-4 rounded-2xl bg-amber-500/15 border border-amber-500/40 space-y-1">
+                            <p className="text-xs uppercase font-bold text-amber-500">
+                              Flair du Renard ({inspectedTargets.length}/{maxTargets} sélectionnés) :
                             </p>
-                            {player.costume_notes && (
-                              <p className="text-xs text-[#A1A1AA] mt-1">{player.costume_notes}</p>
-                            )}
+                            <p className="text-sm font-bold">
+                              {foxFoundWolf
+                                ? 'OUI — Au moins un Loup-Garou se cache dans ce groupe (Le Renard conserve son pouvoir).'
+                                : 'NON — Aucun Loup-Garou dans ce groupe (Le Renard perd son pouvoir).'}
+                            </p>
                           </div>
-                          {player.zone && (
-                            <span className="px-2 py-0.5 rounded bg-[#09090B] text-xs text-[#A1A1AA]">{player.zone}</span>
+                        )}
+
+                        <div>
+                          <label className="block text-xs uppercase text-[#A1A1AA] mb-2">
+                            Joueurs éligibles ({selectedTargetIds.length} / {maxTargets} max)
+                          </label>
+
+                          {eligiblePlayers.length === 0 ? (
+                            <p className="text-xs text-[#A1A1AA] p-3.5 rounded-2xl bg-[#09090B] border border-[#27272A]">
+                              Aucune cible éligible pour cette action actuellement (ex: aucune victime des Loups à sauver).
+                            </p>
+                          ) : (
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-1">
+                              {eligiblePlayers.map((p) => {
+                                const isSelected = selectedTargetIds.includes(p.id);
+                                const limitReached = !isSelected && selectedTargetIds.length >= maxTargets;
+
+                                return (
+                                  <button
+                                    key={p.id}
+                                    type="button"
+                                    disabled={limitReached}
+                                    onClick={() =>
+                                      setSelectedTargetIds((prev) =>
+                                        prev.includes(p.id)
+                                          ? prev.filter((id) => id !== p.id)
+                                          : prev.length < maxTargets
+                                          ? [...prev, p.id]
+                                          : prev
+                                      )
+                                    }
+                                    className={`p-3 rounded-xl border text-left text-xs flex items-center justify-between transition ${
+                                      isSelected
+                                        ? 'bg-rose-600/20 border-rose-500 font-semibold cursor-pointer'
+                                        : limitReached
+                                        ? 'bg-[#09090B] border-[#27272A] opacity-40 cursor-not-allowed'
+                                        : 'bg-[#09090B] border-[#27272A] hover:border-rose-400 cursor-pointer'
+                                    }`}
+                                  >
+                                    <span>
+                                      {p.badge_number && (
+                                        <strong className="font-mono text-rose-500 mr-1">#{p.badge_number}</strong>
+                                      )}
+                                      {p.full_name} {p.zone && `(${p.zone})`}
+                                    </span>
+                                    {isSelected && <CheckCircle2 className="w-4 h-4 text-rose-500" />}
+                                  </button>
+                                );
+                              })}
+                            </div>
                           )}
                         </div>
 
-                        {/* Tags cumulables rapides */}
-                        <div className="flex flex-wrap gap-1.5 pt-2 border-t border-[#27272A]">
-                          {['MAYOR', 'CHARMED', 'PROTECTED', 'INFECTED', 'EXTRA_VOTES'].map((tag) => {
-                            const active = player.status_tags.includes(tag);
-                            return (
-                              <button
-                                key={tag}
-                                type="button"
-                                onClick={() => handleTogglePlayerTag(player, tag)}
-                                className={`px-2 py-1 rounded text-[11px] font-mono flex items-center gap-1 cursor-pointer ${
-                                  active
-                                    ? 'bg-amber-500/20 border border-amber-500/50 text-amber-300'
-                                    : 'bg-[#09090B] border border-[#27272A] text-zinc-500'
-                                }`}
-                              >
-                                <Tag className="w-3 h-3" />
-                                {tag}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </section>
-            )}
-
-            {/* ONGLET 3 : MOTEUR DE RÉSOLUTION DU MATIN (5 PASSES) */}
-            {activeTab === 'resolution' && resolutionPreview && (
-              <section className="space-y-4">
-                <div className="bg-[#18181B] border border-amber-500/40 rounded-2xl p-5 space-y-3">
-                  <h2 className="text-base font-bold text-amber-300">Rapport Technique MJ (Confidentiel)</h2>
-                  <ul className="space-y-1.5 text-xs font-mono text-zinc-300">
-                    {resolutionPreview.technicalReport.length === 0 ? (
-                      <li>Aucune action nocturne enregistrée pour ce tour.</li>
-                    ) : (
-                      resolutionPreview.technicalReport.map((line, i) => <li key={i}>{line}</li>)
-                    )}
-                  </ul>
-                </div>
-
-                <div className="bg-[#18181B] border border-emerald-500/40 rounded-2xl p-5 space-y-3">
-                  <h2 className="text-base font-bold text-emerald-300">Script Narrateur Public (Zéro-Spoiler)</h2>
-                  <div className="space-y-2 text-sm text-white">
-                    {resolutionPreview.publicNarratorScript.map((line, i) => (
-                      <p key={i}>{line}</p>
-                    ))}
-                  </div>
-                </div>
-
-                {isRegisseur && (
-                  <SlideToConfirm
-                    label="Glisser pour appliquer le réveil du matin"
-                    variant="emerald"
-                    disabled={applyingResolution}
-                    onConfirm={handleApplyMorningResolution}
-                  />
-                )}
-              </section>
-            )}
-
-            {/* ONGLET 4 : AUDIT LOG & TIME-TRAVEL (ROLLBACK) */}
-            {activeTab === 'history' && (
-              <section className="space-y-3">
-                {eventsLog.map((ev) => {
-                  const actor = players.find((p) => p.id === ev.actor_player_id);
-                  return (
-                    <div
-                      key={ev.id}
-                      className={`bg-[#18181B] border rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 ${
-                        ev.is_cancelled ? 'border-zinc-800 opacity-50' : 'border-[#27272A]'
-                      }`}
-                    >
-                      <div className="text-xs space-y-1">
-                        <div className="flex items-center gap-2">
-                          <span className="font-mono text-rose-400">Tour {ev.turn_number}</span>
-                          <span className="font-bold text-white">{ev.event_type}</span>
-                          {ev.is_cancelled && <span className="text-rose-400">(ANNULÉ)</span>}
-                        </div>
-                        <p className="text-[#A1A1AA]">
-                          Acteur : {actor?.full_name ?? 'Système'} • Cibles : {ev.target_player_ids.length} joueur(s)
-                        </p>
-                      </div>
-
-                      {isRegisseur && !ev.is_cancelled && (
                         <button
                           type="button"
-                          onClick={() => handleRollbackEvent(ev.id, ev.pre_event_snapshot)}
-                          className="btn-tactical px-3 rounded-xl bg-rose-600/20 border border-rose-500/40 hover:bg-rose-600/30 text-rose-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                          disabled={submittingAction || (maxTargets > 0 && selectedTargetIds.length === 0)}
+                          onClick={handleSubmitNightAction}
+                          className="btn-tactical w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 font-semibold text-sm text-white cursor-pointer"
                         >
-                          <RotateCcw className="w-3.5 h-3.5" />
-                          Rollback
+                          {submittingAction ? 'Enregistrement...' : 'Valider l’Action Nocturne'}
                         </button>
-                      )}
+                      </div>
+                    );
+                  })()}
+
+                <div className="space-y-2.5">
+                  {activeRolesInGame.length === 0 ? (
+                    <div className="bg-[#18181B] border border-[#27272A] rounded-3xl p-8 text-center text-xs text-[#A1A1AA]">
+                      Aucun rôle actif attribué pour le moment. Allez dans « Joueurs & Équipe » pour distribuer les rôles.
                     </div>
-                  );
-                })}
+                  ) : (
+                    activeRolesInGame.map((role) => {
+                      const lock = roleLocks.find((l) => l.role_id === role.id);
+                      const holders = players.filter((p) => p.is_alive && p.role_id === role.id);
+
+                      return (
+                        <div
+                          key={role.id}
+                          className="bg-[#18181B] border border-[#27272A] rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-sm"
+                        >
+                          <div className="space-y-1">
+                            <div className="flex items-center gap-2">
+                              <span className="px-2 py-0.5 rounded-lg bg-[#27272A] font-mono text-[11px] font-bold">
+                                #{role.wake_priority}
+                              </span>
+                              <h3 className="font-bold text-sm">{role.name}</h3>
+                              <span className="text-[11px] text-[#A1A1AA]">({role.camp})</span>
+                            </div>
+                            <p className="text-xs text-[#A1A1AA]">
+                              Incarné par :{' '}
+                              <strong className="text-white">{holders.map((h) => h.full_name).join(', ')}</strong>
+                            </p>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleAcquireRoleLock(role)}
+                            className="btn-tactical px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Lock className="w-3.5 h-3.5" />
+                            {lock ? `Pris par ${lock.locked_by_name}` : 'Réveiller ce rôle'}
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </section>
+            )}
+
+            {/* ===============================================================
+                ONGLET 2 : RÉSOLUTION MATINALE & SCRUTIN DIURNE
+               =============================================================== */}
+            {activeTab === 'morning' && (
+              <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                <div className="bg-[#18181B] border border-[#27272A] rounded-3xl p-5 space-y-4">
+                  <h2 className="text-sm font-bold uppercase tracking-wider text-amber-500">
+                    Bilan de la Nuit {game.turn_number}
+                  </h2>
+
+                  <div className="space-y-2">
+                    {eventsLog.filter((e) => e.turn_number === game.turn_number).length === 0 ? (
+                      <p className="text-xs text-[#A1A1AA]">Aucune action enregistrée cette nuit.</p>
+                    ) : (
+                      eventsLog
+                        .filter((e) => e.turn_number === game.turn_number)
+                        .map((ev) => (
+                          <div
+                            key={ev.id}
+                            className="p-3 rounded-xl bg-[#09090B] border border-[#27272A] text-xs flex items-center justify-between"
+                          >
+                            <span>
+                              <strong>{ABILITY_LABELS_FR[ev.event_type] ?? ev.event_type}</strong> →{' '}
+                              {ev.target_player_ids
+                                .map((id) => players.find((p) => p.id === id)?.full_name ?? 'Inconnu')
+                                .join(', ')}
+                            </span>
+                          </div>
+                        ))
+                    )}
+                  </div>
+
+                  {isRegisseur && (
+                    <button
+                      type="button"
+                      onClick={handleApplyMorningDeaths}
+                      className="btn-tactical w-full rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs cursor-pointer"
+                    >
+                      Appliquer les Décès & Passer au Jour
+                    </button>
+                  )}
+                </div>
+
+                <div className="bg-[#18181B] border border-[#27272A] rounded-3xl p-5 space-y-4">
+                  <h2 className="text-sm font-bold uppercase tracking-wider text-rose-500">
+                    Scrutin du Village (Élimination Diurne)
+                  </h2>
+
+                  <select
+                    value={voteTargetId}
+                    onChange={(e) => setVoteTargetId(e.target.value)}
+                    className="w-full h-12 px-3 rounded-xl bg-[#09090B] border border-[#27272A] text-xs"
+                  >
+                    <option value="">-- Sélectionner le joueur condamné par le village --</option>
+                    {players
+                      .filter((p) => p.is_alive)
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.badge_number ? `#${p.badge_number} ` : ''}
+                          {p.full_name}
+                        </option>
+                      ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    disabled={!voteTargetId || submittingVote}
+                    onClick={handleConfirmDayVote}
+                    className="btn-tactical w-full rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-semibold text-xs cursor-pointer"
+                  >
+                    {submittingVote ? 'Validation...' : 'Exécuter la Sentence du Village'}
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {/* ===============================================================
+                ONGLET 3 : JOUEURS & GESTION DES LIENS D'ÉQUIPE MJ
+               =============================================================== */}
+            {activeTab === 'players' && (
+              <section className="space-y-5">
+                {/* Panneau de génération de liens nominatifs (sans e-mail) pour MJ Terrain, Co-Régisseur & Régie Son */}
+                <TeamInvitesPanel gameId={game.id} isRegisseur={isRegisseur} />
+
+                <div className="bg-[#18181B] border border-[#27272A] rounded-3xl p-5 space-y-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="text-sm font-bold uppercase tracking-wider">
+                      Liste des Joueurs ({visiblePlayers.length})
+                    </h2>
+                    {gmAssignedZone && (
+                      <button
+                        type="button"
+                        onClick={() => setFilterByMyZone((prev) => !prev)}
+                        className="px-3 py-1.5 rounded-xl bg-[#27272A] text-xs font-semibold cursor-pointer"
+                      >
+                        {filterByMyZone ? 'Voir tout le village' : `Filtrer ma zone (${gmAssignedZone})`}
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                    {visiblePlayers.map((p) => {
+                      const roleObj = roles.find((r) => r.id === p.role_id);
+                      return (
+                        <div
+                          key={p.id}
+                          className={`p-3.5 rounded-2xl border text-xs space-y-1 ${
+                            p.is_alive
+                              ? 'bg-[#09090B] border-[#27272A]'
+                              : 'bg-[#09090B] border-rose-500/30 opacity-65'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <span className="font-bold text-sm">
+                              {p.badge_number && (
+                                <strong className="font-mono text-rose-500 mr-1">#{p.badge_number}</strong>
+                              )}
+                              {p.full_name}
+                            </span>
+                            <span className={p.is_alive ? 'text-emerald-400 font-semibold' : 'text-rose-500'}>
+                              {p.is_alive ? 'Vivant' : `Mort T${p.death_turn ?? '?'}`}
+                            </span>
+                          </div>
+                          <p className="text-amber-500 font-semibold">
+                            {roleObj?.name ?? 'Rôle non attribué'} • {p.current_camp}
+                          </p>
+                          {p.zone && <p className="text-[#A1A1AA]">Zone : {p.zone}</p>}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </section>
+            )}
+
+            {/* ===============================================================
+                ONGLET 4 : JOURNAL CHRONOLOGIQUE
+               =============================================================== */}
+            {activeTab === 'journal' && (
+              <section className="bg-[#18181B] border border-[#27272A] rounded-3xl p-5 space-y-3">
+                <h2 className="text-sm font-bold uppercase tracking-wider">
+                  Chronologie Complète de la Partie ({eventsLog.length})
+                </h2>
+                {eventsLog.length === 0 ? (
+                  <p className="text-xs text-[#A1A1AA]">Aucun événement enregistré pour le moment.</p>
+                ) : (
+                  <div className="space-y-2">
+                    {eventsLog.map((ev) => (
+                      <div
+                        key={ev.id}
+                        className="p-3 rounded-xl bg-[#09090B] border border-[#27272A] text-xs flex items-center justify-between gap-2"
+                      >
+                        <span>
+                          <strong className="font-mono text-rose-500 mr-2">[T{ev.turn_number}]</strong>
+                          <strong>{ABILITY_LABELS_FR[ev.event_type] ?? ev.event_type}</strong> —{' '}
+                          {ev.target_player_ids
+                            .map((id) => players.find((p) => p.id === id)?.full_name ?? id)
+                            .join(', ')}
+                        </span>
+                        <span className="font-mono text-[11px] text-[#A1A1AA] shrink-0">
+                          {new Date(ev.created_at).toLocaleTimeString('fr-FR', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            second: '2-digit',
+                          })}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </section>
             )}
           </>
@@ -1035,13 +1178,14 @@ function LiveRegieContent() {
     </div>
   );
 }
-export default function LiveRegiePage() {
+
+export default function LiveGamePage() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-screen bg-[#09090B] flex items-center justify-center text-sm text-[#A1A1AA]">
-          Chargement de la salle de régie...
-        </div>
+        <main className="min-h-screen flex items-center justify-center">
+          <Loader2 className="w-7 h-7 animate-spin text-rose-600" />
+        </main>
       }
     >
       <LiveRegieContent />

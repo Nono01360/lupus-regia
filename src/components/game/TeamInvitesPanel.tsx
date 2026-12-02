@@ -8,7 +8,7 @@ interface GameInviteRecord {
   id: string;
   invite_token: string;
   display_name: string;
-  role_type: 'regisseur' | 'mj_terrain';
+  role_type: 'regisseur' | 'mj_terrain' | 'regie_son';
   assigned_zone: string | null;
   claimed_at: string | null;
 }
@@ -22,7 +22,7 @@ export function TeamInvitesPanel({ gameId, isRegisseur }: TeamInvitesPanelProps)
   const supabase = createClient();
   const [invites, setInvites] = useState<GameInviteRecord[]>([]);
   const [displayName, setDisplayName] = useState('');
-  const [roleType, setRoleType] = useState<'mj_terrain' | 'regisseur'>('mj_terrain');
+  const [roleType, setRoleType] = useState<'mj_terrain' | 'regisseur' | 'regie_son'>('mj_terrain');
   const [assignedZone, setAssignedZone] = useState('');
   const [creating, setCreating] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -107,12 +107,13 @@ export function TeamInvitesPanel({ gameId, isRegisseur }: TeamInvitesPanelProps)
         />
 
         <select
-          value={roleType}
-          onChange={(e) => setRoleType(e.target.value as 'mj_terrain' | 'regisseur')}
-          className="h-11 px-3 rounded-xl bg-[#09090B] border border-[#27272A] text-xs"
+        value={roleType}
+        onChange={(e) => setRoleType(e.target.value as 'mj_terrain' | 'regisseur' | 'regie_son')}
+        className="h-11 px-3 rounded-xl bg-[#09090B] border border-[#27272A] text-xs font-medium"
         >
-          <option value="mj_terrain">MJ Terrain (Réveil & Votes)</option>
-          <option value="regisseur">Co-Régisseur (Contrôle Total)</option>
+        <option value="mj_terrain">MJ Terrain (Réveil & Votes)</option>
+        <option value="regisseur">Co-Régisseur (Contrôle Total)</option>
+        <option value="regie_son">Régie Son / Lumière (Non-Spoil)</option>
         </select>
 
         <input
@@ -145,14 +146,20 @@ export function TeamInvitesPanel({ gameId, isRegisseur }: TeamInvitesPanelProps)
                 <div className="flex items-center gap-2">
                   <span className="font-bold text-sm">{inv.display_name}</span>
                   <span
-                    className={`px-2 py-0.5 rounded-full text-[10px] font-semibold flex items-center gap-1 ${
-                      inv.role_type === 'regisseur'
+                    className={`px-2.5 py-0.5 rounded-full text-[10px] font-semibold flex items-center gap-1 ${
+                        inv.role_type === 'regisseur'
                         ? 'bg-amber-500/20 text-amber-500'
+                        : inv.role_type === 'regie_son'
+                        ? 'bg-emerald-500/20 text-emerald-400'
                         : 'bg-indigo-500/20 text-indigo-400'
                     }`}
-                  >
+                    >
                     <Shield className="w-3 h-3" />
-                    {inv.role_type === 'regisseur' ? 'Co-Régisseur' : 'MJ Terrain'}
+                    {inv.role_type === 'regisseur'
+                        ? 'Co-Régisseur'
+                        : inv.role_type === 'regie_son'
+                        ? 'Régie Son (Non-Spoil)'
+                        : 'MJ Terrain'}
                   </span>
                   <span
                     className={`px-2 py-0.5 rounded-full text-[10px] ${
