@@ -46,8 +46,12 @@ export function SupportWidget() {
         setSentSuccess(false);
         setOpen(false);
       }, 1800);
-    } catch (err) {
-      alert(err instanceof Error ? err.message : 'Impossible d’envoyer le ticket au support.');
+    } catch (err: unknown) {
+      const msg =
+        typeof err === 'object' && err !== null && 'message' in err
+          ? String((err as { message: unknown }).message)
+          : 'Impossible d’envoyer le ticket au support.';
+      alert(`Erreur Support : ${msg}`);
     } finally {
       setSending(false);
     }
