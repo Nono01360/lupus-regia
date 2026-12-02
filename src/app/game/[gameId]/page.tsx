@@ -306,9 +306,6 @@ function LiveRegieContent() {
     };
   }, [gameId, loadGameState, supabase]);
 
-  /**
-   * Évaluation automatique des conditions de victoire
-   */
   const evaluateVictoryConditions = useCallback(
     async (
       currentGame: GameData,
@@ -466,9 +463,6 @@ function LiveRegieContent() {
     await loadGameState();
   }
 
-  /* ===================================================================
-     GESTION DIRECTE DES JOUEURS EN RÉGIE (RÉGISSEUR / CO-RÉGISSEUR)
-     =================================================================== */
   async function handleAddPlayerInRegie(e: React.FormEvent) {
     e.preventDefault();
     if (!game || !isRegisseur || !newPlayerName.trim()) return;
@@ -560,9 +554,6 @@ function LiveRegieContent() {
     await loadGameState();
   }
 
-  /* ===================================================================
-     ACTIONS NOCTURNES (RÉVEIL DES RÔLES & ENREGISTREMENT)
-     =================================================================== */
   function handleAcquireRoleLock(role: RoleCatalogItem) {
     const normalizedAbilities = parseAbilities(role.abilities);
     const normalizedRole: RoleCatalogItem = {
@@ -596,6 +587,7 @@ function LiveRegieContent() {
         phase: game.status,
         event_type: selectedAbilityType || 'CUSTOM_NARRATIVE',
         target_player_ids: selectedTargetIds,
+        pre_event_snapshot: {},
         is_cancelled: false,
       });
 
@@ -703,6 +695,7 @@ function LiveRegieContent() {
           phase: game.status,
           event_type: 'MORNING_DEATHS_COMMITTED',
           target_player_ids: uniqueVictimIds,
+          pre_event_snapshot: {},
           is_cancelled: false,
         })
         .select('*')
@@ -746,6 +739,7 @@ function LiveRegieContent() {
           phase: game.status,
           event_type: 'DAY_VOTE_EXECUTION',
           target_player_ids: [executedId],
+          pre_event_snapshot: {},
           is_cancelled: false,
         })
         .select('*')
@@ -822,7 +816,6 @@ function LiveRegieContent() {
 
   return (
     <div className="min-h-screen flex flex-col">
-      {/* EN-TÊTE ADAPTATIF CLAIR / SOMBRE */}
       <header className="sticky top-0 z-30 bg-[#18181B]/95 backdrop-blur-md border-b border-[#27272A] px-3 sm:px-6 py-3">
         <div className="max-w-6xl mx-auto flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -873,11 +866,7 @@ function LiveRegieContent() {
         </div>
       </header>
 
-      {/* CONTENU PRINCIPAL */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-6 py-5 pb-28 sm:pb-10 space-y-5">
-        {/* ===================================================================
-            1. VUE SPÉCIALE : RÉGIE SON & LUMIÈRE (100 % NON-SPOIL)
-           =================================================================== */}
         {isNonSpoilSound ? (
           <section className="space-y-5">
             <div className="bg-[#18181B] border border-emerald-500/40 rounded-3xl p-6 space-y-4 shadow-lg">
@@ -938,11 +927,7 @@ function LiveRegieContent() {
             </div>
           </section>
         ) : (
-          /* ===================================================================
-              2. VUE RÉGISSEUR & MJ TERRAIN
-             =================================================================== */
           <>
-            {/* MACHINE À ÉTATS & CHRONOS MAÎTRES (RÉGISSEUR / CO-RÉGISSEUR UNIQUEMENT) */}
             {isRegisseur && (
               <section className="bg-[#18181B] border border-[#27272A] rounded-3xl p-4 sm:p-5 space-y-3 shadow-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1041,7 +1026,6 @@ function LiveRegieContent() {
                   </button>
                 </div>
 
-                {/* Sous-navigation réservée au Régisseur / Co-Régisseur */}
                 <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-[#27272A]">
                   <button
                     type="button"
@@ -1074,9 +1058,6 @@ function LiveRegieContent() {
               </section>
             )}
 
-            {/* ===============================================================
-                ÉCRAN POST-MORTEM SI PARTIE TERMINÉE (MANUEL OU AUTOMATIQUE)
-               =============================================================== */}
             {game.status === 'finished' ? (
               <section className="space-y-5">
                 <div className="bg-gradient-to-r from-amber-500/15 via-[#18181B] to-rose-500/15 border border-amber-500/40 rounded-3xl p-6 space-y-4 shadow-md">
@@ -1155,13 +1136,9 @@ function LiveRegieContent() {
                 </div>
               </section>
             ) : isRegisseur && regisseurTab === 'team' ? (
-              /* ===============================================================
-                  ONGLET RÉGISSEUR / CO-RÉGISSEUR : ÉQUIPE & ÉDITION DIRECTE DES JOUEURS
-                 =============================================================== */
               <section className="space-y-5">
                 <TeamInvitesPanel gameId={game.id} isRegisseur={isRegisseur} />
 
-                {/* Ajout rapide d'un joueur en pleine partie */}
                 <div className="bg-[#18181B] border border-[#27272A] rounded-3xl p-5 space-y-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <h2 className="text-sm font-bold uppercase tracking-wider flex items-center gap-2">
@@ -1221,7 +1198,6 @@ function LiveRegieContent() {
                   </form>
                 </div>
 
-                {/* Liste éditable des joueurs */}
                 <div className="bg-[#18181B] border border-[#27272A] rounded-3xl p-5 space-y-4">
                   <h2 className="text-sm font-bold uppercase tracking-wider">
                     Gestion & Modification des Joueurs ({players.length})
@@ -1316,7 +1292,6 @@ function LiveRegieContent() {
                             </div>
                           )}
 
-                          {/* Sélecteur direct de rôle + Bascule Vivant / Mort */}
                           <div className="pt-2 border-t border-[#27272A] flex items-center gap-2">
                             <select
                               value={p.role_id ?? ''}
@@ -1360,9 +1335,6 @@ function LiveRegieContent() {
                 />
               </section>
             ) : isRegisseur && regisseurTab === 'journal' ? (
-              /* ===============================================================
-                  ONGLET RÉGISSEUR : JOURNAL CHRONOLOGIQUE
-                 =============================================================== */
               <section className="bg-[#18181B] border border-[#27272A] rounded-3xl p-5 space-y-3">
                 <h2 className="text-sm font-bold uppercase tracking-wider flex items-center gap-2">
                   <ScrollText className="w-4 h-4 text-rose-500" />
@@ -1396,9 +1368,6 @@ function LiveRegieContent() {
                 )}
               </section>
             ) : (
-              /* ===============================================================
-                  3. INTERFACE GUIDÉE PAR PHASE (POUR MJ TERRAIN & RÉGIE LIVE)
-                 =============================================================== */
               <>
                 {game.status === 'setup' && (
                   <section className="bg-[#18181B] border border-[#27272A] rounded-3xl p-6 text-center space-y-3">
