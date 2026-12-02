@@ -31,42 +31,46 @@ function JoinByInviteContent() {
 
         setStatusMessage(`Accréditation validée : ${invite.display_name} (${invite.role_type})...`);
 
+        // Tenter de récupérer un compte connecté ou une session anonyme si activée
         let {
           data: { user },
         } = await supabase.auth.getUser();
 
         if (!user) {
-          const { data: anonData, error: anonError } = await supabase.auth.signInAnonymously();
-          if (anonError || !anonData.user) {
-            throw new Error(
-              'Impossible d’ouvrir une session invité. Activez "Anonymous Sign-Ins" dans Supabase Auth ou connectez-vous.'
-            );
+          const { data: anonData } = await supabase.auth.signInAnonymously();
+          if (anonData?.user) {
+            user = anonData.user;
           }
-          user = anonData.user;
         }
 
-        await supabase.from('game_gms').upsert(
-          {
-            game_id: invite.game_id,
-            user_id: user.id,
-            display_name: invite.display_name,
-            role_type: invite.role_type,
-            assigned_zone: invite.assigned_zone,
-          },
-          { onConflict: 'game_id,user_id' }
-        );
+        // Si un user_id est disponible, synchroniser dans game_gms
+        if (user) {
+          await supabase.from('game_gms').upsert(
+            {
+              game_id: invite.game_id,
+              user_id: user.id,
+              display_name: invite.display_name,
+              role_type: invite.role_type,
+              assigned_zone: invite.assigned_zone,
+            },
+            { onConflict: 'game_id,user_id' }
+          );
+        }
 
+        // Marquer le lien comme activé
         await supabase
           .from('game_invites')
           .update({
-            claimed_by: user.id,
+            claimed_by: user?.id ?? null,
             claimed_at: new Date().toISOString(),
           })
           .eq('id', invite.id);
 
+        // Mémoriser localement l'accréditation complète du poste
         localStorage.setItem(
           `lupus_gm_${invite.game_id}`,
           JSON.stringify({
+            inviteToken: invite.invite_token,
             displayName: invite.display_name,
             roleType: invite.role_type,
             assignedZone: invite.assigned_zone,
@@ -84,7 +88,7 @@ function JoinByInviteContent() {
 
   return (
     <main className="min-h-screen flex items-center justify-center p-4">
-      <div className="max-w-md w-full bg-[#18181B] border border-[#27272A] rounded-2xl p-6 text-center space-y-4 shadow-xl">
+      <div className="max-w-md w-full bg-[#18181B] border border-[#27272A] rounded-3xl p-6 text-center space-y-4 shadow-xl">
         {error ? (
           <>
             <AlertCircle className="w-10 h-10 text-rose-500 mx-auto" />
