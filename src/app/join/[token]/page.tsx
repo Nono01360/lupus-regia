@@ -1,11 +1,11 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { useParams, useRouter } from 'next/navigation';
 import { createClient } from '@/lib/supabase/client';
 import { ShieldCheck, AlertCircle, Loader2 } from 'lucide-react';
 
-export default function JoinByInviteLinkPage() {
+function JoinByInviteContent() {
   const params = useParams<{ token: string }>();
   const router = useRouter();
   const supabase = createClient();
@@ -19,7 +19,6 @@ export default function JoinByInviteLinkPage() {
         const token = params?.token;
         if (!token) throw new Error('Lien d’invitation invalide.');
 
-        // 1. Récupérer les détails du poste pré-attribué par le Régisseur
         const { data: invite, error: inviteError } = await supabase
           .from('game_invites')
           .select('*, games(id, title, join_code)')
@@ -32,7 +31,6 @@ export default function JoinByInviteLinkPage() {
 
         setStatusMessage(`Accréditation validée : ${invite.display_name} (${invite.role_type})...`);
 
-        // 2. Récupérer l'utilisateur courant ou ouvrir une session invité anonyme automatique
         let {
           data: { user },
         } = await supabase.auth.getUser();
@@ -47,7 +45,6 @@ export default function JoinByInviteLinkPage() {
           user = anonData.user;
         }
 
-        // 3. Associer le poste pré-attribué dans game_gms
         await supabase.from('game_gms').upsert(
           {
             game_id: invite.game_id,
@@ -59,7 +56,6 @@ export default function JoinByInviteLinkPage() {
           { onConflict: 'game_id,user_id' }
         );
 
-        // 4. Marquer l'invitation comme activée et mémoriser localement le profil MJ
         await supabase
           .from('game_invites')
           .update({
@@ -77,7 +73,6 @@ export default function JoinByInviteLinkPage() {
           })
         );
 
-        // 5. Redirection directe vers la console de régie
         router.replace(`/game/${invite.game_id}`);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Erreur lors de l’accès à la partie.');
@@ -117,5 +112,19 @@ export default function JoinByInviteLinkPage() {
         )}
       </div>
     </main>
+  );
+}
+
+export default function JoinByInviteLinkPage() {
+  return (
+    <Suspense
+      fallback={
+        <main className="min-h-screen flex items-center justify-center p-4">
+          <Loader2 className="w-6 h-6 animate-spin text-rose-500" />
+        </main>
+      }
+    >
+      <JoinByInviteContent />
+    </Suspense>
   );
 }
