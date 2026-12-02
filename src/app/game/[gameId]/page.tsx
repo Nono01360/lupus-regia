@@ -25,6 +25,8 @@ import {
   Loader2,
   Clock,
   Volume2,
+  EyeOff,
+  AlertTriangle,
 } from 'lucide-react';
 
 interface GameData {
@@ -85,17 +87,19 @@ interface RoleLockRecord {
 }
 
 const ABILITY_LABELS_FR: Record<string, string> = {
-  KILL: 'Éliminer / Dévorer une cible',
-  ABSOLUTE_KILL: 'Élimination absolue (Potion de mort / Tir)',
-  PROTECT: 'Protéger un joueur contre les Loups',
-  HEAL: 'Ressusciter la victime des Loups (Potion de vie)',
-  INSPECT_ROLE: 'Découvrir le rôle exact d’un joueur',
-  INSPECT_CAMP: 'Flairer un groupe de 3 joueurs (Renard)',
-  LINK_PLAYERS: 'Lier des joueurs (Amoureux / Modèle)',
-  CONVERT_CAMP: 'Infecter la victime (Transformer en Loup-Garou)',
-  BLOCK_ABILITY: 'Neutraliser les pouvoirs d’un joueur',
-  MODIFY_VOTE_WEIGHT: 'Ajouter +2 voix contre un joueur (Corbeau)',
-  CUSTOM_NARRATIVE: 'Action spéciale / Charmer',
+  KILL: 'Attaque des Loups-Garous',
+  ABSOLUTE_KILL: 'Élimination absolue (Potion de mort / Tir / Loup Blanc)',
+  PROTECT: 'Protection nocturne (Salvateur / Garde)',
+  HEAL: 'Potion de Vie (Sorcière)',
+  INSPECT_ROLE: 'Sondage de rôle (Voyante)',
+  INSPECT_CAMP: 'Flair d’un groupe de 3 (Renard)',
+  LINK_PLAYERS: 'Liaison (Cupidon / Enfant Sauvage)',
+  CONVERT_CAMP: 'Infection (Infect Père des Loups)',
+  BLOCK_ABILITY: 'Neutralisation des pouvoirs',
+  MODIFY_VOTE_WEIGHT: 'Malédiction +2 voix (Corbeau)',
+  CUSTOM_NARRATIVE: 'Action spéciale / Charme (Joueur de Flûte)',
+  MORNING_DEATHS_COMMITTED: 'Publication officielle des morts de la nuit',
+  DAY_VOTE_EXECUTION: 'Exécution par le Vote du Village',
 };
 
 function LiveRegieContent() {
@@ -116,10 +120,12 @@ function LiveRegieContent() {
   const [gmAssignedZone, setGmAssignedZone] = useState<string | null>(null);
   const [filterByMyZone, setFilterByMyZone] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<'night' | 'morning' | 'players' | 'journal'>('night');
+  // Onglet réservé au Régisseur (les MJ Terrain et Régie Son ont une vue strictement guidée par la phase)
+  const [regisseurTab, setRegisseurTab] = useState<'live' | 'team' | 'journal'>('live');
   const [isOnline, setIsOnline] = useState(true);
   const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
+  const [processingTransition, setProcessingTransition] = useState(false);
 
   // États action nocturne
   const [activeRoleForAction, setActiveRoleForAction] = useState<RoleCatalogItem | null>(null);
@@ -156,7 +162,6 @@ function LiveRegieContent() {
       const typedGame = gameRow as GameData;
       setGame(typedGame);
 
-      // Déterminer le rôle du MJ connecté (propriétaire, table game_gms ou stockage local du lien)
       let resolvedRole: 'regisseur' | 'mj_terrain' | 'regie_son' = 'mj_terrain';
       let resolvedName = 'MJ Terrain';
       let resolvedZone: string | null = null;
@@ -207,7 +212,6 @@ function LiveRegieContent() {
     loadGameState();
   }, [loadGameState]);
 
-  // Suivi réseau en ligne / hors-ligne
   useEffect(() => {
     const updateOnline = () => setIsOnline(navigator.onLine);
     updateOnline();
@@ -219,7 +223,6 @@ function LiveRegieContent() {
     };
   }, []);
 
-  // Décompte du Chrono Maître
   useEffect(() => {
     if (!game?.timer_ends_at) {
       setSecondsLeft(null);
@@ -236,7 +239,7 @@ function LiveRegieContent() {
     return () => clearInterval(interval);
   }, [game?.timer_ends_at]);
 
-  // Abonnement Supabase Realtime sur la partie
+  // Synchronisation temps réel
   useEffect(() => {
     if (!gameId) return;
 
@@ -262,28 +265,160 @@ function LiveRegieContent() {
     };
   }, [gameId, loadGameState, supabase]);
 
+  /**
+   * Évaluation automatique des conditions de victoire après chaque décès validé
+   */
+  const evaluateVictoryConditions = useCallback(
+    async (
+      currentGame: GameData,
+      updatedPlayers: PlayerRecord[],
+      allRoles: RoleCatalogItem[],
+      allEvents: EventLogRecord[],
+      latestExecutionContext?: { executedPlayerId?: string; turnNumber?: number }
+    ): Promise<boolean> => {
+      if (currentGame.status === 'finished') return true;
+
+      const alive = updatedPlayers.filter((p) => p.is_alive);
+      const aliveWolves = alive.filter((p) => p.current_camp === 'Loups-Garous');
+      const aliveSolo = alive.filter((p) => p.current_camp === 'Solo' || p.current_camp === 'Solitaire');
+      const aliveVillagers = alive.filter((p) => p.current_camp === 'Village');
+
+      let winnerCamp: string | null = null;
+      let winnerReason: string | null = null;
+
+      // 1. Vérifier victoire de l'Ange (éliminé au vote du Tour 1)
+      if (latestExecutionContext?.executedPlayerId && (latestExecutionContext.turnNumber ?? currentGame.turn_number) === 1) {
+        const execPlayer = updatedPlayers.find((p) => p.id === latestExecutionContext.executedPlayerId);
+        const execRole = allRoles.find((r) => r.id === execPlayer?.role_id);
+        if (execRole?.name.toLowerCase().includes('ange')) {
+          winnerCamp = 'Solo (Ange)';
+          winnerReason = `${execPlayer?.full_name} (L'Ange) s'est fait éliminer par le village dès le premier jour !`;
+        }
+      }
+
+      // 2. Vérifier victoire du Joueur de Flûte (tous les autres survivants sont charmés)
+      if (!winnerCamp) {
+        const piper = alive.find((p) => {
+          const r = allRoles.find((role) => role.id === p.role_id);
+          return r?.name.toLowerCase().includes('flûte') || r?.name.toLowerCase().includes('flute');
+        });
+        if (piper && alive.length > 1) {
+          const charmedIds = new Set(
+            allEvents
+              .filter((e) => !e.is_cancelled && e.event_type === 'CUSTOM_NARRATIVE')
+              .flatMap((e) => e.target_player_ids)
+          );
+          const uncharmedOthers = alive.filter((p) => p.id !== piper.id && !charmedIds.has(p.id));
+          if (uncharmedOthers.length === 0) {
+            winnerCamp = 'Solo (Joueur de Flûte)';
+            winnerReason = `Tous les survivants du village ont été envoûtés par ${piper.full_name}.`;
+          }
+        }
+      }
+
+      // 3. Vérifier victoire des Amoureux (les 2 seuls survivants sont liés)
+      if (!winnerCamp && alive.length === 2) {
+        const linkedIds = new Set(
+          allEvents
+            .filter((e) => !e.is_cancelled && e.event_type === 'LINK_PLAYERS')
+            .flatMap((e) => e.target_player_ids)
+        );
+        if (linkedIds.has(alive[0].id) && linkedIds.has(alive[1].id)) {
+          winnerCamp = 'Amoureux';
+          winnerReason = `${alive[0].full_name} et ${alive[1].full_name} ont survécu ensemble jusqu'à la fin.`;
+        }
+      }
+
+      // 4. Victoire d'un Solo unique survivant (ex: Loup-Garou Blanc)
+      if (!winnerCamp && alive.length === 1 && aliveSolo.length === 1) {
+        const soloRole = allRoles.find((r) => r.id === aliveSolo[0].role_id);
+        winnerCamp = `Solo (${soloRole?.name ?? 'Solitaire'})`;
+        winnerReason = `${aliveSolo[0].full_name} est l'unique survivant de la partie.`;
+      }
+
+      // 5. Égalité totale (0 survivant)
+      if (!winnerCamp && alive.length === 0) {
+        winnerCamp = 'Aucun vainqueur (Égalité)';
+        winnerReason = 'Tous les participants ont péri durant la partie.';
+      }
+
+      // 6. Victoire du Village (0 Loup-Garou et 0 Solo en vie)
+      if (!winnerCamp && aliveWolves.length === 0 && aliveSolo.length === 0 && aliveVillagers.length > 0) {
+        winnerCamp = 'Village';
+        winnerReason = 'Tous les Loups-Garous et menaces nocturnes ont été éliminés.';
+      }
+
+      // 7. Victoire des Loups-Garous (plus aucun villageois ni solo vivant, ou supériorité numérique)
+      if (!winnerCamp && aliveWolves.length > 0 && aliveVillagers.length === 0 && aliveSolo.length === 0) {
+        winnerCamp = 'Loups-Garous';
+        winnerReason = 'Les Loups-Garous ont dévoré l’ensemble du village.';
+      }
+
+      if (winnerCamp) {
+        await supabase
+          .from('games')
+          .update({
+            status: 'finished',
+            winner_camp: winnerCamp,
+            winner_reason: winnerReason,
+            timer_ends_at: null,
+          })
+          .eq('id', currentGame.id);
+
+        await loadGameState();
+        return true;
+      }
+
+      return false;
+    },
+    [loadGameState, supabase]
+  );
+
   async function handlePhaseTransition(nextStatus: GameData['status']) {
-    if (!game || !isRegisseur) return;
-    const nextTurn = nextStatus === 'night' && game.status !== 'setup' ? game.turn_number + 1 : game.turn_number;
+    if (!game || !isRegisseur || processingTransition) return;
+    setProcessingTransition(true);
 
-    const updates: Partial<GameData> = {
-      status: nextStatus,
-      turn_number: nextTurn,
-    };
+    try {
+      const nextTurn =
+        nextStatus === 'night' && game.status !== 'setup' && game.status !== 'night'
+          ? game.turn_number + 1
+          : game.turn_number;
 
-    if (nextStatus === 'finished' && !game.winner_camp) {
-      const aliveWolves = players.filter((p) => p.is_alive && p.current_camp === 'Loups-Garous').length;
-      updates.winner_camp = aliveWolves === 0 ? 'Village' : 'Loups-Garous';
-      updates.winner_reason =
-        aliveWolves === 0
-          ? 'Tous les Loups-Garous et menaces nocturnes ont été éliminés.'
-          : 'Les Loups-Garous ont pris le contrôle du village.';
+      const updates: Partial<GameData> = {
+        status: nextStatus,
+        turn_number: nextTurn,
+      };
+
+      if (nextStatus === 'finished') {
+        const aliveWolves = players.filter((p) => p.is_alive && p.current_camp === 'Loups-Garous').length;
+        const aliveSolo = players.filter(
+          (p) => p.is_alive && (p.current_camp === 'Solo' || p.current_camp === 'Solitaire')
+        ).length;
+
+        if (aliveWolves === 0 && aliveSolo === 0) {
+          updates.winner_camp = 'Village';
+          updates.winner_reason = 'Tous les Loups-Garous et menaces nocturnes ont été éliminés.';
+        } else if (aliveWolves > 0) {
+          updates.winner_camp = 'Loups-Garous';
+          updates.winner_reason = 'Clôture de la partie : victoire du camp des Loups-Garous.';
+        } else {
+          updates.winner_camp = 'Camp Solo';
+          updates.winner_reason = 'Clôture de la partie : victoire d’un rôle solitaire.';
+        }
+        updates.timer_ends_at = null;
+      }
+
+      const { error } = await supabase.from('games').update(updates).eq('id', game.id);
+      if (error) throw error;
+
+      setActiveRoleForAction(null);
+      setRegisseurTab('live');
+      await loadGameState();
+    } catch (err) {
+      alert(err instanceof Error ? err.message : 'Impossible de changer la phase de la partie.');
+    } finally {
+      setProcessingTransition(false);
     }
-
-    await supabase.from('games').update(updates).eq('id', game.id);
-    if (nextStatus === 'resolution') setActiveTab('morning');
-    if (nextStatus === 'night') setActiveTab('night');
-    await loadGameState();
   }
 
   async function handleStartTimer(minutes: number | null) {
@@ -294,7 +429,10 @@ function LiveRegieContent() {
   }
 
   function handleAcquireRoleLock(role: RoleCatalogItem) {
-    setRoleLocks((prev) => [...prev.filter((l) => l.role_id !== role.id), { role_id: role.id, locked_by_name: gmDisplayName }]);
+    setRoleLocks((prev) => [
+      ...prev.filter((l) => l.role_id !== role.id),
+      { role_id: role.id, locked_by_name: gmDisplayName },
+    ]);
     setActiveRoleForAction(role);
     setSelectedAbilityType(role.abilities[0]?.type ?? 'CUSTOM_NARRATIVE');
     setSelectedTargetIds([]);
@@ -330,37 +468,134 @@ function LiveRegieContent() {
     }
   }
 
-  async function handleApplyMorningDeaths() {
-    if (!game || !isRegisseur) return;
+  /**
+   * Calcul prévisionnel du résumé de la nuit (visible uniquement par le Régisseur avant révélation)
+   */
+  function computeNightSummary(turnNumber: number) {
+    const turnEvents = eventsLog.filter((e) => e.turn_number === turnNumber && !e.is_cancelled);
 
-    const turnEvents = eventsLog.filter((e) => e.turn_number === game.turn_number && !e.is_cancelled);
-    const healedIds = new Set(
-      turnEvents.filter((e) => e.event_type === 'HEAL' || e.event_type === 'PROTECT').flatMap((e) => e.target_player_ids)
+    const protectedIds = new Set(
+      turnEvents.filter((e) => e.event_type === 'PROTECT').flatMap((e) => e.target_player_ids)
     );
-    const killedIds = turnEvents
-      .filter((e) => e.event_type === 'KILL' || e.event_type === 'ABSOLUTE_KILL')
+    const healedIds = new Set(
+      turnEvents.filter((e) => e.event_type === 'HEAL').flatMap((e) => e.target_player_ids)
+    );
+    const convertedIds = new Set(
+      turnEvents.filter((e) => e.event_type === 'CONVERT_CAMP').flatMap((e) => e.target_player_ids)
+    );
+
+    const wolfKills = turnEvents
+      .filter((e) => e.event_type === 'KILL')
       .flatMap((e) => e.target_player_ids)
-      .filter((id) => !healedIds.has(id));
+      .filter((id) => !protectedIds.has(id) && !healedIds.has(id) && !convertedIds.has(id));
 
-    for (const victimId of killedIds) {
-      await supabase
-        .from('players')
-        .update({
-          is_alive: false,
-          death_turn: game.turn_number,
-          death_reason: 'Attaque nocturne',
-        })
-        .eq('id', victimId);
-    }
+    const absoluteKills = turnEvents
+      .filter((e) => e.event_type === 'ABSOLUTE_KILL')
+      .flatMap((e) => e.target_player_ids);
 
-    await handlePhaseTransition('day');
+    const uniqueVictimIds = Array.from(new Set([...wolfKills, ...absoluteKills]));
+    const alreadyCommitted = turnEvents.some((e) => e.event_type === 'MORNING_DEATHS_COMMITTED');
+
+    return {
+      turnEvents,
+      protectedIds,
+      healedIds,
+      convertedIds,
+      uniqueVictimIds,
+      alreadyCommitted,
+    };
   }
 
+  /**
+   * Validation officielle par le Régisseur : enregistre les morts, infecte les convertis, révèle au village et teste la victoire
+   */
+  async function handleCommitMorningDeaths() {
+    if (!game || !isRegisseur || processingTransition) return;
+    setProcessingTransition(true);
+
+    try {
+      const { uniqueVictimIds, convertedIds, alreadyCommitted } = computeNightSummary(game.turn_number);
+      if (alreadyCommitted) return;
+
+      const updatedPlayers = players.map((p) => {
+        if (uniqueVictimIds.includes(p.id)) {
+          return {
+            ...p,
+            is_alive: false,
+            death_turn: game.turn_number,
+            death_reason: 'Attaque nocturne',
+          };
+        }
+        if (convertedIds.has(p.id)) {
+          return {
+            ...p,
+            current_camp: 'Loups-Garous',
+          };
+        }
+        return p;
+      });
+
+      // 1. Appliquer les décès en base
+      for (const victimId of uniqueVictimIds) {
+        await supabase
+          .from('players')
+          .update({
+            is_alive: false,
+            death_turn: game.turn_number,
+            death_reason: 'Attaque nocturne',
+          })
+          .eq('id', victimId);
+      }
+
+      // 2. Appliquer les infections (Infect Père des Loups)
+      for (const infectedId of convertedIds) {
+        await supabase
+          .from('players')
+          .update({
+            current_camp: 'Loups-Garous',
+          })
+          .eq('id', infectedId);
+      }
+
+      // 3. Tracer la publication officielle des morts de la nuit
+      const { data: commitEvent } = await supabase
+        .from('game_events_log')
+        .insert({
+          game_id: game.id,
+          turn_number: game.turn_number,
+          event_type: 'MORNING_DEATHS_COMMITTED',
+          target_player_ids: uniqueVictimIds,
+          is_cancelled: false,
+        })
+        .select('*')
+        .single();
+
+      const nextEvents = commitEvent ? [commitEvent as EventLogRecord, ...eventsLog] : eventsLog;
+
+      // 4. Vérifier si ces morts déclenchent immédiatement la fin de partie
+      const gameEnded = await evaluateVictoryConditions(game, updatedPlayers, roles, nextEvents);
+
+      // 5. Si la partie continue, passer en Phase Jour
+      if (!gameEnded) {
+        await supabase.from('games').update({ status: 'day' }).eq('id', game.id);
+      }
+
+      await loadGameState();
+    } finally {
+      setProcessingTransition(false);
+    }
+  }
+
+  /**
+   * Validation du Vote du Village (par le Régisseur ou un MJ Terrain) + vérification victoire automatique
+   */
   async function handleConfirmDayVote() {
-    if (!game || !voteTargetId) return;
+    if (!game || !voteTargetId || submittingVote) return;
     setSubmittingVote(true);
 
     try {
+      const executedId = voteTargetId;
+
       await supabase
         .from('players')
         .update({
@@ -368,17 +603,35 @@ function LiveRegieContent() {
           death_turn: game.turn_number,
           death_reason: 'Vote du Village',
         })
-        .eq('id', voteTargetId);
+        .eq('id', executedId);
 
-      await supabase.from('game_events_log').insert({
-        game_id: game.id,
-        turn_number: game.turn_number,
-        event_type: 'DAY_VOTE_EXECUTION',
-        target_player_ids: [voteTargetId],
-        is_cancelled: false,
-      });
+      const { data: voteEv } = await supabase
+        .from('game_events_log')
+        .insert({
+          game_id: game.id,
+          turn_number: game.turn_number,
+          event_type: 'DAY_VOTE_EXECUTION',
+          target_player_ids: [executedId],
+          is_cancelled: false,
+        })
+        .select('*')
+        .single();
+
+      const updatedPlayers = players.map((p) =>
+        p.id === executedId
+          ? { ...p, is_alive: false, death_turn: game.turn_number, death_reason: 'Vote du Village' }
+          : p
+      );
+      const nextEvents = voteEv ? [voteEv as EventLogRecord, ...eventsLog] : eventsLog;
 
       setVoteTargetId('');
+
+      // Vérification automatique de fin de partie (ex: dernier Loup éliminé ou Ange éliminé T1)
+      await evaluateVictoryConditions(game, updatedPlayers, roles, nextEvents, {
+        executedPlayerId: executedId,
+        turnNumber: game.turn_number,
+      });
+
       await loadGameState();
     } finally {
       setSubmittingVote(false);
@@ -426,14 +679,13 @@ function LiveRegieContent() {
     );
   }
 
-  // Rôles actifs présents dans la partie (triés par ordre de réveil)
   const activeRolesInGame = roles.filter((r) => players.some((p) => p.is_alive && p.role_id === r.id));
-
-  // Filtrage éventuel par la zone du MJ Terrain
   const visiblePlayers =
     filterByMyZone && gmAssignedZone
       ? players.filter((p) => p.zone?.toLowerCase() === gmAssignedZone.toLowerCase())
       : players;
+
+  const nightSummary = computeNightSummary(game.turn_number);
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -491,7 +743,7 @@ function LiveRegieContent() {
       {/* CONTENU PRINCIPAL */}
       <main className="flex-1 max-w-6xl w-full mx-auto px-3 sm:px-6 py-5 pb-28 sm:pb-10 space-y-5">
         {/* ===================================================================
-            VUE SPÉCIALE : RÉGIE SON & LUMIÈRE (100 % NON-SPOIL)
+            1. VUE SPÉCIALE : RÉGIE SON & LUMIÈRE (100 % NON-SPOIL)
            =================================================================== */}
         {isNonSpoilSound ? (
           <section className="space-y-5">
@@ -509,13 +761,13 @@ function LiveRegieContent() {
                   {game.status === 'night'
                     ? '🌙 Nuit — Musique d’ambiance nocturne'
                     : game.status === 'resolution'
-                    ? '🌅 Aube — Réveil du Village'
+                    ? '🌅 Aube — Réveil en cours (Attente annonce Régie)'
                     : game.status === 'day'
                     ? '☀️ Jour — Débats du Village'
                     : game.status === 'vote'
                     ? '⚖️ Scrutin — Tension & Vote'
                     : game.status === 'finished'
-                    ? '🏆 Partie Terminée'
+                    ? `🏆 Partie Terminée — Victoire : ${game.winner_camp ?? ''}`
                     : '⏳ En attente de lancement'}
                 </h2>
                 {secondsLeft !== null && secondsLeft > 0 && (
@@ -554,7 +806,7 @@ function LiveRegieContent() {
           </section>
         ) : (
           /* ===================================================================
-              VUE RÉGISSEUR & MJ TERRAIN
+              2. VUE RÉGISSEUR & MJ TERRAIN
              =================================================================== */
           <>
             {/* MACHINE À ÉTATS & CHRONOS MAÎTRES (RÉGISSEUR UNIQUEMENT) */}
@@ -592,6 +844,7 @@ function LiveRegieContent() {
                 <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
                   <button
                     type="button"
+                    disabled={processingTransition}
                     onClick={() => handlePhaseTransition('night')}
                     className={`btn-tactical rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
                       game.status === 'night'
@@ -604,6 +857,7 @@ function LiveRegieContent() {
 
                   <button
                     type="button"
+                    disabled={processingTransition}
                     onClick={() => handlePhaseTransition('resolution')}
                     className={`btn-tactical rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
                       game.status === 'resolution'
@@ -616,6 +870,7 @@ function LiveRegieContent() {
 
                   <button
                     type="button"
+                    disabled={processingTransition}
                     onClick={() => handlePhaseTransition('day')}
                     className={`btn-tactical rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
                       game.status === 'day'
@@ -628,6 +883,7 @@ function LiveRegieContent() {
 
                   <button
                     type="button"
+                    disabled={processingTransition}
                     onClick={() => handlePhaseTransition('vote')}
                     className={`btn-tactical rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
                       game.status === 'vote'
@@ -640,6 +896,7 @@ function LiveRegieContent() {
 
                   <button
                     type="button"
+                    disabled={processingTransition}
                     onClick={() => handlePhaseTransition('finished')}
                     className={`col-span-2 sm:col-span-1 btn-tactical rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
                       game.status === 'finished'
@@ -647,14 +904,47 @@ function LiveRegieContent() {
                         : 'bg-[#27272A] border-[#27272A] hover:border-rose-400 text-[#A1A1AA]'
                     }`}
                   >
-                    Fin de Partie
+                    <Trophy className="w-4 h-4" /> Fin de Partie
+                  </button>
+                </div>
+
+                {/* Sous-navigation réservée au Régisseur */}
+                <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-[#27272A]">
+                  <button
+                    type="button"
+                    onClick={() => setRegisseurTab('live')}
+                    className={`py-2 rounded-xl text-xs font-semibold cursor-pointer ${
+                      regisseurTab === 'live' ? 'bg-rose-600 text-white' : 'bg-[#09090B] text-[#A1A1AA]'
+                    }`}
+                  >
+                    Régie Phase Active
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRegisseurTab('team')}
+                    className={`py-2 rounded-xl text-xs font-semibold cursor-pointer ${
+                      regisseurTab === 'team' ? 'bg-rose-600 text-white' : 'bg-[#09090B] text-[#A1A1AA]'
+                    }`}
+                  >
+                    Équipe & Joueurs
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRegisseurTab('journal')}
+                    className={`py-2 rounded-xl text-xs font-semibold cursor-pointer ${
+                      regisseurTab === 'journal' ? 'bg-rose-600 text-white' : 'bg-[#09090B] text-[#A1A1AA]'
+                    }`}
+                  >
+                    Journal ({eventsLog.length})
                   </button>
                 </div>
               </section>
             )}
 
-            {/* ÉCRAN POST-MORTEM SI PARTIE TERMINÉE */}
-            {game.status === 'finished' && (
+            {/* ===============================================================
+                ÉCRAN POST-MORTEM SI PARTIE TERMINÉE (MANUEL OU AUTOMATIQUE)
+               =============================================================== */}
+            {game.status === 'finished' ? (
               <section className="space-y-5">
                 <div className="bg-gradient-to-r from-amber-500/15 via-[#18181B] to-rose-500/15 border border-amber-500/40 rounded-3xl p-6 space-y-4 shadow-md">
                   <div className="flex flex-wrap items-center justify-between gap-4">
@@ -670,13 +960,15 @@ function LiveRegieContent() {
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={handleExportPostMortem}
-                      className="btn-tactical px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs flex items-center gap-2 cursor-pointer"
-                    >
-                      <Download className="w-4 h-4" /> Exporter le Bilan (.txt)
-                    </button>
+                    {isRegisseur && (
+                      <button
+                        type="button"
+                        onClick={handleExportPostMortem}
+                        className="btn-tactical px-4 rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs flex items-center gap-2 cursor-pointer"
+                      >
+                        <Download className="w-4 h-4" /> Exporter le Bilan (.txt)
+                      </button>
+                    )}
                   </div>
 
                   <p className="text-sm text-[#A1A1AA]">{game.winner_reason}</p>
@@ -729,379 +1021,19 @@ function LiveRegieContent() {
                   </div>
                 </div>
               </section>
-            )}
-
-            {/* NAVIGATION TACTILE (FIXE EN BAS SUR MOBILE, EN HAUT SUR DESKTOP) */}
-            <nav className="fixed bottom-0 inset-x-0 z-30 sm:static grid grid-cols-4 gap-1.5 bg-[#18181B]/95 backdrop-blur-md p-2 sm:p-1.5 border-t sm:border border-[#27272A] sm:rounded-2xl shadow-lg">
-              <button
-                type="button"
-                onClick={() => setActiveTab('night')}
-                className={`btn-tactical rounded-xl text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 cursor-pointer ${
-                  activeTab === 'night' ? 'bg-rose-600 text-white' : 'text-[#A1A1AA]'
-                }`}
-              >
-                <Moon className="w-4 h-4" />
-                <span>Nuit</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('morning')}
-                className={`btn-tactical rounded-xl text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 cursor-pointer ${
-                  activeTab === 'morning' ? 'bg-rose-600 text-white' : 'text-[#A1A1AA]'
-                }`}
-              >
-                <Sun className="w-4 h-4" />
-                <span>Matin & Vote</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('players')}
-                className={`btn-tactical rounded-xl text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 cursor-pointer ${
-                  activeTab === 'players' ? 'bg-rose-600 text-white' : 'text-[#A1A1AA]'
-                }`}
-              >
-                <Users className="w-4 h-4" />
-                <span>Joueurs & Équipe</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('journal')}
-                className={`btn-tactical rounded-xl text-xs font-semibold flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-1.5 cursor-pointer ${
-                  activeTab === 'journal' ? 'bg-rose-600 text-white' : 'text-[#A1A1AA]'
-                }`}
-              >
-                <ScrollText className="w-4 h-4" />
-                <span>Journal</span>
-              </button>
-            </nav>
-
-            {/* ===============================================================
-                ONGLET 1 : ORDRE DE RÉVEIL NOCTURNE & ACTIONS FILTRÉES
-               =============================================================== */}
-            {activeTab === 'night' && (
-              <section className="space-y-4">
-                {activeRoleForAction &&
-                  (() => {
-                    const currentAbility =
-                      activeRoleForAction.abilities.find((a) => a.type === selectedAbilityType) ??
-                      activeRoleForAction.abilities[0];
-                    const maxTargets = currentAbility?.target_count ?? 1;
-                    const actor = players.find((p) => p.is_alive && p.role_id === activeRoleForAction.id);
-
-                    const wolfEventsThisTurn = eventsLog.filter(
-                      (e) => e.turn_number === game.turn_number && !e.is_cancelled && e.event_type === 'KILL'
-                    );
-                    const wolfVictimIds = new Set(wolfEventsThisTurn.flatMap((e) => e.target_player_ids));
-
-                    const eligiblePlayers = players.filter((p) => {
-                      if (!p.is_alive) return false;
-                      if (currentAbility?.allow_self === false && actor && p.id === actor.id) return false;
-
-                      if (selectedAbilityType === 'HEAL' || selectedAbilityType === 'CONVERT_CAMP') {
-                        return wolfVictimIds.has(p.id);
-                      }
-                      if (currentAbility?.params?.target_camp_restriction === 'Loups-Garous') {
-                        return p.current_camp === 'Loups-Garous';
-                      }
-                      if (
-                        selectedAbilityType === 'KILL' &&
-                        activeRoleForAction.camp === 'Loups-Garous' &&
-                        !currentAbility?.params?.target_camp_restriction
-                      ) {
-                        return p.current_camp !== 'Loups-Garous';
-                      }
-                      return true;
-                    });
-
-                    const inspectedTargets = eligiblePlayers.filter((p) => selectedTargetIds.includes(p.id));
-                    const foxFoundWolf = inspectedTargets.some((p) => p.current_camp === 'Loups-Garous');
-
-                    return (
-                      <div className="bg-[#18181B] border-2 border-rose-500 rounded-3xl p-5 space-y-4 shadow-xl">
-                        <div className="flex items-center justify-between">
-                          <div>
-                            <span className="text-xs font-mono text-rose-500 uppercase">
-                              Priorité {activeRoleForAction.wake_priority} • {activeRoleForAction.camp}
-                            </span>
-                            <h3 className="text-lg font-bold">{activeRoleForAction.name}</h3>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleReleaseRoleLock(activeRoleForAction.id)}
-                            className="px-3 py-1.5 rounded-xl bg-[#27272A] text-xs flex items-center gap-1 cursor-pointer"
-                          >
-                            <Unlock className="w-3.5 h-3.5" /> Libérer
-                          </button>
-                        </div>
-
-                        <p className="text-xs text-amber-400 bg-amber-500/15 border border-amber-500/30 p-3.5 rounded-2xl">
-                          <strong>Guide MJ :</strong> {activeRoleForAction.mj_guide}
-                        </p>
-
-                        {activeRoleForAction.abilities.length > 0 && (
-                          <div>
-                            <label className="block text-xs uppercase text-[#A1A1AA] mb-1.5">Action à effectuer</label>
-                            <select
-                              value={selectedAbilityType}
-                              onChange={(e) => {
-                                setSelectedAbilityType(e.target.value);
-                                setSelectedTargetIds([]);
-                              }}
-                              className="w-full h-12 px-3 rounded-xl bg-[#09090B] border border-[#27272A] text-sm font-medium"
-                            >
-                              {activeRoleForAction.abilities.map((ab, idx) => (
-                                <option key={idx} value={ab.type}>
-                                  {ABILITY_LABELS_FR[ab.type] ?? ab.type} (Max : {ab.target_count} cible
-                                  {ab.target_count > 1 ? 's' : ''})
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                        )}
-
-                        {selectedAbilityType === 'INSPECT_ROLE' && inspectedTargets.length > 0 && (
-                          <div className="p-4 rounded-2xl bg-indigo-500/15 border border-indigo-500/40 space-y-1">
-                            <p className="text-xs uppercase font-bold text-indigo-400">
-                              Vision de la Voyante (À montrer au joueur) :
-                            </p>
-                            {inspectedTargets.map((target) => {
-                              const targetRole = roles.find((r) => r.id === target.role_id);
-                              return (
-                                <p key={target.id} className="text-base font-bold">
-                                  {target.full_name} est :{' '}
-                                  <span className="text-rose-500">{targetRole?.name ?? 'Inconnu'}</span> ({target.current_camp})
-                                </p>
-                              );
-                            })}
-                          </div>
-                        )}
-
-                        {selectedAbilityType === 'INSPECT_CAMP' && inspectedTargets.length > 0 && (
-                          <div className="p-4 rounded-2xl bg-amber-500/15 border border-amber-500/40 space-y-1">
-                            <p className="text-xs uppercase font-bold text-amber-500">
-                              Flair du Renard ({inspectedTargets.length}/{maxTargets} sélectionnés) :
-                            </p>
-                            <p className="text-sm font-bold">
-                              {foxFoundWolf
-                                ? 'OUI — Au moins un Loup-Garou se cache dans ce groupe (Le Renard conserve son pouvoir).'
-                                : 'NON — Aucun Loup-Garou dans ce groupe (Le Renard perd son pouvoir).'}
-                            </p>
-                          </div>
-                        )}
-
-                        <div>
-                          <label className="block text-xs uppercase text-[#A1A1AA] mb-2">
-                            Joueurs éligibles ({selectedTargetIds.length} / {maxTargets} max)
-                          </label>
-
-                          {eligiblePlayers.length === 0 ? (
-                            <p className="text-xs text-[#A1A1AA] p-3.5 rounded-2xl bg-[#09090B] border border-[#27272A]">
-                              Aucune cible éligible pour cette action actuellement (ex: aucune victime des Loups à sauver).
-                            </p>
-                          ) : (
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-1">
-                              {eligiblePlayers.map((p) => {
-                                const isSelected = selectedTargetIds.includes(p.id);
-                                const limitReached = !isSelected && selectedTargetIds.length >= maxTargets;
-
-                                return (
-                                  <button
-                                    key={p.id}
-                                    type="button"
-                                    disabled={limitReached}
-                                    onClick={() =>
-                                      setSelectedTargetIds((prev) =>
-                                        prev.includes(p.id)
-                                          ? prev.filter((id) => id !== p.id)
-                                          : prev.length < maxTargets
-                                          ? [...prev, p.id]
-                                          : prev
-                                      )
-                                    }
-                                    className={`p-3 rounded-xl border text-left text-xs flex items-center justify-between transition ${
-                                      isSelected
-                                        ? 'bg-rose-600/20 border-rose-500 font-semibold cursor-pointer'
-                                        : limitReached
-                                        ? 'bg-[#09090B] border-[#27272A] opacity-40 cursor-not-allowed'
-                                        : 'bg-[#09090B] border-[#27272A] hover:border-rose-400 cursor-pointer'
-                                    }`}
-                                  >
-                                    <span>
-                                      {p.badge_number && (
-                                        <strong className="font-mono text-rose-500 mr-1">#{p.badge_number}</strong>
-                                      )}
-                                      {p.full_name} {p.zone && `(${p.zone})`}
-                                    </span>
-                                    {isSelected && <CheckCircle2 className="w-4 h-4 text-rose-500" />}
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          )}
-                        </div>
-
-                        <button
-                          type="button"
-                          disabled={submittingAction || (maxTargets > 0 && selectedTargetIds.length === 0)}
-                          onClick={handleSubmitNightAction}
-                          className="btn-tactical w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 font-semibold text-sm text-white cursor-pointer"
-                        >
-                          {submittingAction ? 'Enregistrement...' : 'Valider l’Action Nocturne'}
-                        </button>
-                      </div>
-                    );
-                  })()}
-
-                <div className="space-y-2.5">
-                  {activeRolesInGame.length === 0 ? (
-                    <div className="bg-[#18181B] border border-[#27272A] rounded-3xl p-8 text-center text-xs text-[#A1A1AA]">
-                      Aucun rôle actif attribué pour le moment. Allez dans « Joueurs & Équipe » pour distribuer les rôles.
-                    </div>
-                  ) : (
-                    activeRolesInGame.map((role) => {
-                      const lock = roleLocks.find((l) => l.role_id === role.id);
-                      const holders = players.filter((p) => p.is_alive && p.role_id === role.id);
-
-                      return (
-                        <div
-                          key={role.id}
-                          className="bg-[#18181B] border border-[#27272A] rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-sm"
-                        >
-                          <div className="space-y-1">
-                            <div className="flex items-center gap-2">
-                              <span className="px-2 py-0.5 rounded-lg bg-[#27272A] font-mono text-[11px] font-bold">
-                                #{role.wake_priority}
-                              </span>
-                              <h3 className="font-bold text-sm">{role.name}</h3>
-                              <span className="text-[11px] text-[#A1A1AA]">({role.camp})</span>
-                            </div>
-                            <p className="text-xs text-[#A1A1AA]">
-                              Incarné par :{' '}
-                              <strong className="text-white">{holders.map((h) => h.full_name).join(', ')}</strong>
-                            </p>
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={() => handleAcquireRoleLock(role)}
-                            className="btn-tactical px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <Lock className="w-3.5 h-3.5" />
-                            {lock ? `Pris par ${lock.locked_by_name}` : 'Réveiller ce rôle'}
-                          </button>
-                        </div>
-                      );
-                    })
-                  )}
-                </div>
-              </section>
-            )}
-
-            {/* ===============================================================
-                ONGLET 2 : RÉSOLUTION MATINALE & SCRUTIN DIURNE
-               =============================================================== */}
-            {activeTab === 'morning' && (
-              <section className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-                <div className="bg-[#18181B] border border-[#27272A] rounded-3xl p-5 space-y-4">
-                  <h2 className="text-sm font-bold uppercase tracking-wider text-amber-500">
-                    Bilan de la Nuit {game.turn_number}
-                  </h2>
-
-                  <div className="space-y-2">
-                    {eventsLog.filter((e) => e.turn_number === game.turn_number).length === 0 ? (
-                      <p className="text-xs text-[#A1A1AA]">Aucune action enregistrée cette nuit.</p>
-                    ) : (
-                      eventsLog
-                        .filter((e) => e.turn_number === game.turn_number)
-                        .map((ev) => (
-                          <div
-                            key={ev.id}
-                            className="p-3 rounded-xl bg-[#09090B] border border-[#27272A] text-xs flex items-center justify-between"
-                          >
-                            <span>
-                              <strong>{ABILITY_LABELS_FR[ev.event_type] ?? ev.event_type}</strong> →{' '}
-                              {ev.target_player_ids
-                                .map((id) => players.find((p) => p.id === id)?.full_name ?? 'Inconnu')
-                                .join(', ')}
-                            </span>
-                          </div>
-                        ))
-                    )}
-                  </div>
-
-                  {isRegisseur && (
-                    <button
-                      type="button"
-                      onClick={handleApplyMorningDeaths}
-                      className="btn-tactical w-full rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-xs cursor-pointer"
-                    >
-                      Appliquer les Décès & Passer au Jour
-                    </button>
-                  )}
-                </div>
-
-                <div className="bg-[#18181B] border border-[#27272A] rounded-3xl p-5 space-y-4">
-                  <h2 className="text-sm font-bold uppercase tracking-wider text-rose-500">
-                    Scrutin du Village (Élimination Diurne)
-                  </h2>
-
-                  <select
-                    value={voteTargetId}
-                    onChange={(e) => setVoteTargetId(e.target.value)}
-                    className="w-full h-12 px-3 rounded-xl bg-[#09090B] border border-[#27272A] text-xs"
-                  >
-                    <option value="">-- Sélectionner le joueur condamné par le village --</option>
-                    {players
-                      .filter((p) => p.is_alive)
-                      .map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.badge_number ? `#${p.badge_number} ` : ''}
-                          {p.full_name}
-                        </option>
-                      ))}
-                  </select>
-
-                  <button
-                    type="button"
-                    disabled={!voteTargetId || submittingVote}
-                    onClick={handleConfirmDayVote}
-                    className="btn-tactical w-full rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-semibold text-xs cursor-pointer"
-                  >
-                    {submittingVote ? 'Validation...' : 'Exécuter la Sentence du Village'}
-                  </button>
-                </div>
-              </section>
-            )}
-
-            {/* ===============================================================
-                ONGLET 3 : JOUEURS & GESTION DES LIENS D'ÉQUIPE MJ
-               =============================================================== */}
-            {activeTab === 'players' && (
+            ) : isRegisseur && regisseurTab === 'team' ? (
+              /* ===============================================================
+                  ONGLET RÉGISSEUR : GESTION ÉQUIPE & JOUEURS
+                 =============================================================== */
               <section className="space-y-5">
-                {/* Panneau de génération de liens nominatifs (sans e-mail) pour MJ Terrain, Co-Régisseur & Régie Son */}
                 <TeamInvitesPanel gameId={game.id} isRegisseur={isRegisseur} />
 
                 <div className="bg-[#18181B] border border-[#27272A] rounded-3xl p-5 space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="text-sm font-bold uppercase tracking-wider">
-                      Liste des Joueurs ({visiblePlayers.length})
-                    </h2>
-                    {gmAssignedZone && (
-                      <button
-                        type="button"
-                        onClick={() => setFilterByMyZone((prev) => !prev)}
-                        className="px-3 py-1.5 rounded-xl bg-[#27272A] text-xs font-semibold cursor-pointer"
-                      >
-                        {filterByMyZone ? 'Voir tout le village' : `Filtrer ma zone (${gmAssignedZone})`}
-                      </button>
-                    )}
-                  </div>
-
+                  <h2 className="text-sm font-bold uppercase tracking-wider">
+                    Tous les Joueurs de la Session ({players.length})
+                  </h2>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                    {visiblePlayers.map((p) => {
+                    {players.map((p) => {
                       const roleObj = roles.find((r) => r.id === p.role_id);
                       return (
                         <div
@@ -1133,15 +1065,14 @@ function LiveRegieContent() {
                   </div>
                 </div>
               </section>
-            )}
-
-            {/* ===============================================================
-                ONGLET 4 : JOURNAL CHRONOLOGIQUE
-               =============================================================== */}
-            {activeTab === 'journal' && (
+            ) : isRegisseur && regisseurTab === 'journal' ? (
+              /* ===============================================================
+                  ONGLET RÉGISSEUR : JOURNAL CHRONOLOGIQUE
+                 =============================================================== */
               <section className="bg-[#18181B] border border-[#27272A] rounded-3xl p-5 space-y-3">
-                <h2 className="text-sm font-bold uppercase tracking-wider">
-                  Chronologie Complète de la Partie ({eventsLog.length})
+                <h2 className="text-sm font-bold uppercase tracking-wider flex items-center gap-2">
+                  <ScrollText className="w-4 h-4 text-rose-500" />
+                  Chronologie Complète ({eventsLog.length})
                 </h2>
                 {eventsLog.length === 0 ? (
                   <p className="text-xs text-[#A1A1AA]">Aucun événement enregistré pour le moment.</p>
@@ -1163,7 +1094,6 @@ function LiveRegieContent() {
                           {new Date(ev.created_at).toLocaleTimeString('fr-FR', {
                             hour: '2-digit',
                             minute: '2-digit',
-                            second: '2-digit',
                           })}
                         </span>
                       </div>
@@ -1171,6 +1101,438 @@ function LiveRegieContent() {
                   </div>
                 )}
               </section>
+            ) : (
+              /* ===============================================================
+                  3. INTERFACE GUIDÉE PAR PHASE (POUR MJ TERRAIN & RÉGIE LIVE)
+                 =============================================================== */
+              <>
+                {/* PHASE SETUP : ATTENTE DE LANCEMENT */}
+                {game.status === 'setup' && (
+                  <section className="bg-[#18181B] border border-[#27272A] rounded-3xl p-6 text-center space-y-3">
+                    <h2 className="text-lg font-bold">Préparation de la partie en cours</h2>
+                    <p className="text-xs text-[#A1A1AA] max-w-md mx-auto">
+                      {isRegisseur
+                        ? 'Cliquez sur « Nuit Suivante » dans la Machine à États ci-dessus dès que tous les joueurs ont reçu leur rôle.'
+                        : 'En attente du lancement de la première nuit par le Régisseur principal.'}
+                    </p>
+                  </section>
+                )}
+
+                {/* PHASE NUIT : UNIQUEMENT RÉVEIL DES RÔLES & ACTIONS NOCTURNES */}
+                {game.status === 'night' && (
+                  <section className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="text-sm font-bold uppercase tracking-wider text-indigo-400 flex items-center gap-2">
+                        <Moon className="w-4 h-4" /> Phase Nuit {game.turn_number} — Réveil des Rôles
+                      </h2>
+                      {gmAssignedZone && (
+                        <button
+                          type="button"
+                          onClick={() => setFilterByMyZone((prev) => !prev)}
+                          className="px-3 py-1.5 rounded-xl bg-[#27272A] text-xs font-semibold cursor-pointer"
+                        >
+                          {filterByMyZone ? 'Voir tous les rôles' : `Ma zone (${gmAssignedZone})`}
+                        </button>
+                      )}
+                    </div>
+
+                    {activeRoleForAction &&
+                      (() => {
+                        const currentAbility =
+                          activeRoleForAction.abilities.find((a) => a.type === selectedAbilityType) ??
+                          activeRoleForAction.abilities[0];
+                        const maxTargets = currentAbility?.target_count ?? 1;
+                        const actor = players.find((p) => p.is_alive && p.role_id === activeRoleForAction.id);
+
+                        const wolfEventsThisTurn = eventsLog.filter(
+                          (e) => e.turn_number === game.turn_number && !e.is_cancelled && e.event_type === 'KILL'
+                        );
+                        const wolfVictimIds = new Set(wolfEventsThisTurn.flatMap((e) => e.target_player_ids));
+
+                        const eligiblePlayers = players.filter((p) => {
+                          if (!p.is_alive) return false;
+                          if (currentAbility?.allow_self === false && actor && p.id === actor.id) return false;
+
+                          if (selectedAbilityType === 'HEAL' || selectedAbilityType === 'CONVERT_CAMP') {
+                            return wolfVictimIds.has(p.id);
+                          }
+                          if (currentAbility?.params?.target_camp_restriction === 'Loups-Garous') {
+                            return p.current_camp === 'Loups-Garous';
+                          }
+                          if (
+                            selectedAbilityType === 'KILL' &&
+                            activeRoleForAction.camp === 'Loups-Garous' &&
+                            !currentAbility?.params?.target_camp_restriction
+                          ) {
+                            return p.current_camp !== 'Loups-Garous';
+                          }
+                          return true;
+                        });
+
+                        const inspectedTargets = eligiblePlayers.filter((p) => selectedTargetIds.includes(p.id));
+                        const foxFoundWolf = inspectedTargets.some((p) => p.current_camp === 'Loups-Garous');
+
+                        return (
+                          <div className="bg-[#18181B] border-2 border-rose-500 rounded-3xl p-5 space-y-4 shadow-xl">
+                            <div className="flex items-center justify-between">
+                              <div>
+                                <span className="text-xs font-mono text-rose-500 uppercase">
+                                  Priorité {activeRoleForAction.wake_priority} • {activeRoleForAction.camp}
+                                </span>
+                                <h3 className="text-lg font-bold">{activeRoleForAction.name}</h3>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleReleaseRoleLock(activeRoleForAction.id)}
+                                className="px-3 py-1.5 rounded-xl bg-[#27272A] text-xs flex items-center gap-1 cursor-pointer"
+                              >
+                                <Unlock className="w-3.5 h-3.5" /> Libérer
+                              </button>
+                            </div>
+
+                            <p className="text-xs text-amber-400 bg-amber-500/15 border border-amber-500/30 p-3.5 rounded-2xl">
+                              <strong>Guide MJ :</strong> {activeRoleForAction.mj_guide}
+                            </p>
+
+                            {activeRoleForAction.abilities.length > 0 && (
+                              <div>
+                                <label className="block text-xs uppercase text-[#A1A1AA] mb-1.5">
+                                  Action à effectuer
+                                </label>
+                                <select
+                                  value={selectedAbilityType}
+                                  onChange={(e) => {
+                                    setSelectedAbilityType(e.target.value);
+                                    setSelectedTargetIds([]);
+                                  }}
+                                  className="w-full h-12 px-3 rounded-xl bg-[#09090B] border border-[#27272A] text-sm font-medium"
+                                >
+                                  {activeRoleForAction.abilities.map((ab, idx) => (
+                                    <option key={idx} value={ab.type}>
+                                      {ABILITY_LABELS_FR[ab.type] ?? ab.type} (Max : {ab.target_count} cible
+                                      {ab.target_count > 1 ? 's' : ''})
+                                    </option>
+                                  ))}
+                                </select>
+                              </div>
+                            )}
+
+                            {selectedAbilityType === 'INSPECT_ROLE' && inspectedTargets.length > 0 && (
+                              <div className="p-4 rounded-2xl bg-indigo-500/15 border border-indigo-500/40 space-y-1">
+                                <p className="text-xs uppercase font-bold text-indigo-400">
+                                  Vision de la Voyante (À montrer au joueur) :
+                                </p>
+                                {inspectedTargets.map((target) => {
+                                  const targetRole = roles.find((r) => r.id === target.role_id);
+                                  return (
+                                    <p key={target.id} className="text-base font-bold">
+                                      {target.full_name} est :{' '}
+                                      <span className="text-rose-500">{targetRole?.name ?? 'Inconnu'}</span> (
+                                      {target.current_camp})
+                                    </p>
+                                  );
+                                })}
+                              </div>
+                            )}
+
+                            {selectedAbilityType === 'INSPECT_CAMP' && inspectedTargets.length > 0 && (
+                              <div className="p-4 rounded-2xl bg-amber-500/15 border border-amber-500/40 space-y-1">
+                                <p className="text-xs uppercase font-bold text-amber-500">
+                                  Flair du Renard ({inspectedTargets.length}/{maxTargets} sélectionnés) :
+                                </p>
+                                <p className="text-sm font-bold">
+                                  {foxFoundWolf
+                                    ? 'OUI — Au moins un Loup-Garou se cache dans ce groupe.'
+                                    : 'NON — Aucun Loup-Garou dans ce groupe.'}
+                                </p>
+                              </div>
+                            )}
+
+                            <div>
+                              <label className="block text-xs uppercase text-[#A1A1AA] mb-2">
+                                Joueurs éligibles ({selectedTargetIds.length} / {maxTargets} max)
+                              </label>
+
+                              {eligiblePlayers.length === 0 ? (
+                                <p className="text-xs text-[#A1A1AA] p-3.5 rounded-2xl bg-[#09090B] border border-[#27272A]">
+                                  Aucune cible éligible pour cette action actuellement.
+                                </p>
+                              ) : (
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-1">
+                                  {eligiblePlayers.map((p) => {
+                                    const isSelected = selectedTargetIds.includes(p.id);
+                                    const limitReached = !isSelected && selectedTargetIds.length >= maxTargets;
+
+                                    return (
+                                      <button
+                                        key={p.id}
+                                        type="button"
+                                        disabled={limitReached}
+                                        onClick={() =>
+                                          setSelectedTargetIds((prev) =>
+                                            prev.includes(p.id)
+                                              ? prev.filter((id) => id !== p.id)
+                                              : prev.length < maxTargets
+                                              ? [...prev, p.id]
+                                              : prev
+                                          )
+                                        }
+                                        className={`p-3 rounded-xl border text-left text-xs flex items-center justify-between transition ${
+                                          isSelected
+                                            ? 'bg-rose-600/20 border-rose-500 font-semibold cursor-pointer'
+                                            : limitReached
+                                            ? 'bg-[#09090B] border-[#27272A] opacity-40 cursor-not-allowed'
+                                            : 'bg-[#09090B] border-[#27272A] hover:border-rose-400 cursor-pointer'
+                                        }`}
+                                      >
+                                        <span>
+                                          {p.badge_number && (
+                                            <strong className="font-mono text-rose-500 mr-1">#{p.badge_number}</strong>
+                                          )}
+                                          {p.full_name} {p.zone && `(${p.zone})`}
+                                        </span>
+                                        {isSelected && <CheckCircle2 className="w-4 h-4 text-rose-500" />}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </div>
+
+                            <button
+                              type="button"
+                              disabled={submittingAction || (maxTargets > 0 && selectedTargetIds.length === 0)}
+                              onClick={handleSubmitNightAction}
+                              className="btn-tactical w-full rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 font-semibold text-sm text-white cursor-pointer"
+                            >
+                              {submittingAction ? 'Enregistrement...' : 'Valider l’Action Nocturne'}
+                            </button>
+                          </div>
+                        );
+                      })()}
+
+                    <div className="space-y-2.5">
+                      {activeRolesInGame.map((role) => {
+                        const lock = roleLocks.find((l) => l.role_id === role.id);
+                        const holders = visiblePlayers.filter((p) => p.is_alive && p.role_id === role.id);
+                        if (holders.length === 0) return null;
+
+                        return (
+                          <div
+                            key={role.id}
+                            className="bg-[#18181B] border border-[#27272A] rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3 shadow-sm"
+                          >
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-2">
+                                <span className="px-2 py-0.5 rounded-lg bg-[#27272A] font-mono text-[11px] font-bold">
+                                  #{role.wake_priority}
+                                </span>
+                                <h3 className="font-bold text-sm">{role.name}</h3>
+                                <span className="text-[11px] text-[#A1A1AA]">({role.camp})</span>
+                              </div>
+                              <p className="text-xs text-[#A1A1AA]">
+                                Incarné par :{' '}
+                                <strong className="text-white">
+                                  {holders.map((h) => `${h.full_name}${h.zone ? ` [${h.zone}]` : ''}`).join(', ')}
+                                </strong>
+                              </p>
+                            </div>
+
+                            <button
+                              type="button"
+                              onClick={() => handleAcquireRoleLock(role)}
+                              className="btn-tactical px-4 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                            >
+                              <Lock className="w-3.5 h-3.5" />
+                              {lock ? `Pris par ${lock.locked_by_name}` : 'Réveiller ce rôle'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </section>
+                )}
+
+                {/* PHASE RÉSOLUTION MATIN : RÉSUMÉ SECRET POUR RÉGISSEUR + ATTENTE POUR MJ TERRAIN */}
+                {game.status === 'resolution' && (
+                  <section className="space-y-4">
+                    {!isRegisseur ? (
+                      <div className="bg-[#18181B] border border-amber-500/40 rounded-3xl p-6 text-center space-y-3">
+                        <EyeOff className="w-8 h-8 text-amber-500 mx-auto" />
+                        <h2 className="text-base font-bold">Réveil du Village en cours</h2>
+                        <p className="text-xs text-[#A1A1AA] max-w-md mx-auto">
+                          Aucune révélation des morts n’est encore publiée. Attendez que le Régisseur principal valide
+                          le bilan de la nuit avant d’annoncer les victimes sur votre zone.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="bg-[#18181B] border-2 border-amber-500 rounded-3xl p-6 space-y-5 shadow-lg">
+                        <div className="flex items-center justify-between border-b border-[#27272A] pb-3">
+                          <div>
+                            <span className="text-xs font-bold uppercase tracking-wider text-amber-500">
+                              Synthèse Privée Régisseur • Nuit {game.turn_number}
+                            </span>
+                            <h2 className="text-lg font-bold">Résumé de la Nuit & Validation des Morts</h2>
+                          </div>
+                        </div>
+
+                        {/* Détail chronologique des actions de la nuit */}
+                        <div className="space-y-2">
+                          <h3 className="text-xs font-bold uppercase text-[#A1A1AA]">
+                            Actions enregistrées cette nuit ({nightSummary.turnEvents.length}) :
+                          </h3>
+                          {nightSummary.turnEvents.length === 0 ? (
+                            <p className="text-xs text-[#A1A1AA] p-3 rounded-xl bg-[#09090B] border border-[#27272A]">
+                              Aucune action nocturne saisie sur ce tour.
+                            </p>
+                          ) : (
+                            nightSummary.turnEvents.map((ev) => (
+                              <div
+                                key={ev.id}
+                                className="p-3 rounded-xl bg-[#09090B] border border-[#27272A] text-xs flex items-center justify-between"
+                              >
+                                <span>
+                                  <strong>{ABILITY_LABELS_FR[ev.event_type] ?? ev.event_type}</strong> →{' '}
+                                  {ev.target_player_ids
+                                    .map((id) => players.find((p) => p.id === id)?.full_name ?? 'Inconnu')
+                                    .join(', ')}
+                                </span>
+                              </div>
+                            ))
+                          )}
+                        </div>
+
+                        {/* Verdict calculé (Morts effectifs & Infections) */}
+                        <div className="p-4 rounded-2xl bg-rose-500/15 border border-rose-500/30 space-y-2">
+                          <p className="text-xs font-bold uppercase text-rose-500 flex items-center gap-1.5">
+                            <AlertTriangle className="w-4 h-4" />
+                            Victimes effectives à annoncer au réveil ({nightSummary.uniqueVictimIds.length}) :
+                          </p>
+                          {nightSummary.uniqueVictimIds.length === 0 ? (
+                            <p className="text-sm font-bold text-emerald-400">
+                              Aucun mort cette nuit ! (Cible protégée, sauvée par la Sorcière ou infectée).
+                            </p>
+                          ) : (
+                            <ul className="space-y-1 text-sm font-bold">
+                              {nightSummary.uniqueVictimIds.map((vid) => {
+                                const victim = players.find((p) => p.id === vid);
+                                const vRole = roles.find((r) => r.id === victim?.role_id);
+                                return (
+                                  <li key={vid}>
+                                    • {victim?.full_name} ({vRole?.name ?? 'Rôle inconnu'})
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          )}
+
+                          {nightSummary.convertedIds.size > 0 && (
+                            <p className="text-xs font-semibold text-amber-500 pt-1">
+                              Infection silencieuse (ne pas annoncer publiquement) :{' '}
+                              {Array.from(nightSummary.convertedIds)
+                                .map((id) => players.find((p) => p.id === id)?.full_name)
+                                .join(', ')}
+                            </p>
+                          )}
+                        </div>
+
+                        {nightSummary.alreadyCommitted ? (
+                          <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-xs text-emerald-400 font-semibold">
+                            Les morts de cette nuit ont déjà été enregistrés et révélés au village.
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={processingTransition}
+                            onClick={handleCommitMorningDeaths}
+                            className="btn-tactical w-full rounded-xl bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold text-sm cursor-pointer shadow-md"
+                          >
+                            {processingTransition
+                              ? 'Enregistrement en cours...'
+                              : 'Enregistrer les morts & Révéler au Village'}
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </section>
+                )}
+
+                {/* PHASE JOUR & VOTE : SCRUTIN DU VILLAGE & SURVIVANTS */}
+                {(game.status === 'day' || game.status === 'vote') && (
+                  <section className="space-y-5">
+                    <div className="bg-[#18181B] border border-[#27272A] rounded-3xl p-5 space-y-4">
+                      <div className="flex items-center justify-between">
+                        <h2 className="text-sm font-bold uppercase tracking-wider text-rose-500 flex items-center gap-2">
+                          <Vote className="w-4 h-4" />
+                          {game.status === 'vote'
+                            ? 'Scrutin du Village Ouvert — Saisir le Condamné'
+                            : 'Débats du Village — Préparation du Vote'}
+                        </h2>
+                      </div>
+
+                      <select
+                        value={voteTargetId}
+                        onChange={(e) => setVoteTargetId(e.target.value)}
+                        className="w-full h-12 px-3 rounded-xl bg-[#09090B] border border-[#27272A] text-xs font-medium"
+                      >
+                        <option value="">-- Sélectionner le joueur désigné par le vote du village --</option>
+                        {players
+                          .filter((p) => p.is_alive)
+                          .map((p) => (
+                            <option key={p.id} value={p.id}>
+                              {p.badge_number ? `#${p.badge_number} ` : ''}
+                              {p.full_name} {p.zone ? `(${p.zone})` : ''}
+                            </option>
+                          ))}
+                      </select>
+
+                      <button
+                        type="button"
+                        disabled={!voteTargetId || submittingVote}
+                        onClick={handleConfirmDayVote}
+                        className="btn-tactical w-full rounded-xl bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white font-semibold text-xs cursor-pointer"
+                      >
+                        {submittingVote ? 'Validation...' : 'Valider l’Élimination par Vote du Village'}
+                      </button>
+                    </div>
+
+                    {/* Liste des joueurs pour le suivi terrain */}
+                    <div className="bg-[#18181B] border border-[#27272A] rounded-3xl p-5 space-y-3">
+                      <h3 className="text-xs font-bold uppercase tracking-wider text-[#A1A1AA]">
+                        État des Joueurs ({players.filter((p) => p.is_alive).length} vivants / {players.length})
+                      </h3>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                        {visiblePlayers.map((p) => {
+                          const roleObj = roles.find((r) => r.id === p.role_id);
+                          return (
+                            <div
+                              key={p.id}
+                              className={`p-3 rounded-2xl border text-xs flex items-center justify-between ${
+                                p.is_alive
+                                  ? 'bg-[#09090B] border-[#27272A]'
+                                  : 'bg-[#09090B] border-rose-500/30 opacity-60'
+                              }`}
+                            >
+                              <div>
+                                <p className="font-bold">
+                                  {p.badge_number && (
+                                    <strong className="font-mono text-rose-500 mr-1">#{p.badge_number}</strong>
+                                  )}
+                                  {p.full_name}
+                                </p>
+                                <p className="text-[11px] text-amber-500">{roleObj?.name ?? 'Sans rôle'}</p>
+                              </div>
+                              <span className={p.is_alive ? 'text-emerald-400 font-semibold' : 'text-rose-500'}>
+                                {p.is_alive ? 'Vivant' : `Mort T${p.death_turn ?? '?'}`}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </section>
+                )}
+              </>
             )}
           </>
         )}
